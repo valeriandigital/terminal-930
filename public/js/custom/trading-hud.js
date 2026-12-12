@@ -55,20 +55,6 @@ function dateInZone(date, zone) {
   }
 }
 
-function secondsInZone(t, zone) {
-  try {
-    const parts = new Intl.DateTimeFormat('en-US', {
-      timeZone: zone || 'UTC', hourCycle: 'h23',
-      hour: '2-digit', minute: '2-digit', second: '2-digit',
-    }).formatToParts(new Date(t * 1000));
-    const get = (type) => Number(parts.find((p) => p.type === type)?.value);
-    return get('hour') * 3600 + get('minute') * 60 + get('second');
-  } catch {
-    const d = new Date(t * 1000);
-    return d.getUTCHours() * 3600 + d.getUTCMinutes() * 60 + d.getUTCSeconds();
-  }
-}
-
 function eventAt(t, zone) {
   if (!Number.isFinite(t)) return null;
   try {
@@ -342,21 +328,20 @@ export class TradingHud {
   replayAdrInput() {
     const last = this.view.lastBar;
     if (!last) return null;
-    const zone = this.view.meta?.exchangeTz || 'UTC';
-    const instant = (bar) => Number.isFinite(bar?.utcTime) ? bar.utcTime : this.view.utcAt(bar.time);
-    const lastUtc = instant(last);
-    const date = dateInZone(new Date(lastUtc * 1000), zone);
+    const day = barDay(last);
+    const date = isoDay(day);
 
     if (this.view.tf.daily) return { date, high: last.high, low: last.low };
 
     const open = this.view.meta?.regularSessionOpen;
     const close = this.view.meta?.regularSessionClose;
+    const dayStart = day * DAY;
     let high = -Infinity, low = Infinity;
     for (let i = this.view.bars.length - 1; i >= 0; i--) {
-      const bar = this.view.bars[i], utc = instant(bar);
-      if (dateInZone(new Date(utc * 1000), zone) !== date) break;
+      const bar = this.view.bars[i];
+      if (barDay(bar) !== day) break;
       if (Number.isFinite(open) && Number.isFinite(close)) {
-        const sec = secondsInZone(utc, zone);
+        const sec = bar.time - dayStart;
         const regular = open <= close ? sec >= open && sec < close : sec >= open || sec < close;
         if (!regular) continue;
       }

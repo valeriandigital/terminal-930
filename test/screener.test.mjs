@@ -1,8 +1,8 @@
 // Tests for the stock screener: metrics, signals, insights (lib/screener.mjs) and the
 // ideas/filters/sorting in the panel (public/js/screener.js).
 import assert from 'node:assert/strict';
-import { adr, rsi, technicals, signals, buildRow, insights } from '../lib/screener.mjs';
-import { adrFromRatios } from '../lib/adr.mjs';
+import { rsi, technicals, signals, buildRow, insights } from '../lib/screener.mjs';
+import { adr, adrFromRatios } from '../lib/adr.mjs';
 import { applyScreen, IDEAS, fmtCap } from '../public/js/screener.js';
 
 let failed = 0;
