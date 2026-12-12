@@ -2,6 +2,7 @@
 // ideas/filters/sorting in the panel (public/js/screener.js).
 import assert from 'node:assert/strict';
 import { adr, rsi, technicals, signals, buildRow, insights } from '../lib/screener.mjs';
+import { adrFromRatios } from '../lib/adr.mjs';
 import { applyScreen, IDEAS, fmtCap } from '../public/js/screener.js';
 
 let failed = 0;
@@ -22,6 +23,15 @@ test('ADR20: Qullamaggie high/low formula', () => {
   const highs = Array.from({ length: 20 }, (_, i) => 102 + i);
   const lows = highs.map((h) => h / 1.05);
   assert.equal(adr(highs, lows), 5);
+});
+
+test('ADR20: current session replaces H0 instead of being double-counted', () => {
+  const ratios = Array.from({ length: 20 }, (_, i) => ({
+    date: `2026-01-${String(i + 1).padStart(2, '0')}`,
+    ratio: 1.02,
+  }));
+  assert.equal(adrFromRatios(ratios, { date: '2026-01-20', ratio: 1.10 }), 2.4);
+  assert.equal(adrFromRatios(ratios, { date: '2026-01-21', ratio: 1.10 }), 2.4);
 });
 
 test('technicals stay independent of ADR OHLC data', () => {

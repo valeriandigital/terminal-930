@@ -2641,7 +2641,7 @@ export class ChartView {
     this.renderAll(false, true);
     this.chart.timeScale().setVisibleLogicalRange({ from: i - width * 0.8, to: i + width * 0.2 });
     this.replay.clock = this.replayClock();
-    this.tradingHud.renderHud();
+    this.tradingHud.onReplayStart();
     this.q('.replay-bar').hidden = false;
     this.q('[data-rp="speed"]').value = String(speed);
     this.syncReplayBar();

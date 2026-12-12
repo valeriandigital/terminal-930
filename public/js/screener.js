@@ -105,10 +105,6 @@ export class Screener {
     this.body = $('#sc-body');
     this.data = null;
     this.timer = null;
-    this.adrJob = 0;
-    this.adrLoading = false;
-    this.adrTried = new Set();
-    this.adrProgress = null;
     this.selected = -1;
     this.shown = [];
     this.all = [];
@@ -173,9 +169,6 @@ export class Screener {
     this.el.hidden = true;
     document.body.classList.remove('screener-open');
     clearTimeout(this.timer);
-    this.adrJob++;
-    this.adrLoading = false;
-    this.adrProgress = null;
     window.dispatchEvent(new Event('resize'));
   }
 
@@ -191,71 +184,17 @@ export class Screener {
       if (!r.ok) throw new Error(j.error || `HTTP ${r.status}`);
       this.data = j;
       this.render();
-      this.loadAdr();
     } catch (e) {
       if (market !== this.state.market) return;
       if (!this.data) this.body.innerHTML = `<div class="st-empty"><b>${t('sc.loadError')}</b><span>${esc(e.message)}</span></div>`;
     }
     if (!this.isOpen) return;
-    // Faster while the trend metrics are still being calculated.
-    const busy = this.data && this.data.tech.done < this.data.tech.total;
+    // Poll faster while background market metrics are still warming.
+    const busy = this.data && (this.data.tech.done < this.data.tech.total || this.data.adrBusy);
     this.timer = setTimeout(() => this.load(), busy ? 15000 : 60000);
   }
 
   save() { store.set('screener', this.state); }
-
-  restartAdr() {
-    this.adrJob++;
-    this.adrLoading = false;
-    this.adrProgress = null;
-    this.loadAdr();
-  }
-
-  async loadAdr() {
-    if (this.adrLoading || !this.data || !this.isOpen || this.state.market !== 'us') return;
-    const d = this.data, st = this.state;
-    const ideaSort = IDEAS.find((x) => x.id === st.idea)?.sort || ['m', -1];
-    const adrSort = (this.sort || ideaSort)[0] === 'adr';
-    const baseSort = adrSort ? ideaSort : this.sort;
-    const candidates = applyScreen(d.rows, { ...st, adrMin: 0, fx: d.fx === undefined ? 1 : d.fx }, baseSort);
-    const needAll = st.adrMin > 0 || adrSort;
-    const shown = Number.isFinite(this.limit) ? this.limit : candidates.length;
-    const targets = (needAll ? candidates : candidates.slice(0, shown))
-      .filter((r) => r.adr == null && !this.adrTried.has(r.s));
-    if (!targets.length) return;
-
-    const job = ++this.adrJob;
-    this.adrLoading = true;
-    this.adrProgress = { done: 0, total: targets.length };
-    const bySymbol = new Map(d.rows.map((r) => [r.s, r]));
-    try {
-      for (let i = 0; i < targets.length; i += 16) {
-        if (job !== this.adrJob || !this.isOpen || this.state.market !== 'us') break;
-        const batch = targets.slice(i, i + 16).map((r) => r.s);
-        try {
-          const q = new URLSearchParams({ symbols: batch.join(',') });
-          const r = await fetch(apiUrl(`api/trading/adr?${q}`));
-          const j = await r.json();
-          if (r.ok) {
-            batch.forEach((s) => this.adrTried.add(s));
-            for (const [symbol, value] of Object.entries(j.values || {})) {
-              const row = bySymbol.get(symbol);
-              if (row) row.adr = Number.isFinite(value) ? value : null;
-            }
-          }
-        } catch { /* leave these unknown; a later refresh can retry */ }
-        if (job !== this.adrJob) break;
-        this.adrProgress.done = Math.min(targets.length, i + batch.length);
-        this.render();
-      }
-    } finally {
-      if (job === this.adrJob) {
-        this.adrLoading = false;
-        this.adrProgress = null;
-        this.render();
-      }
-    }
-  }
 
   onChange(e) {
     const k = e.target.dataset?.f;
@@ -268,10 +207,6 @@ export class Screener {
       this.limit = ROWS;
       this.selected = -1;
       this.data = null;
-      this.adrJob++;
-      this.adrLoading = false;
-      this.adrTried.clear();
-      this.adrProgress = null;
       this.renderSub();
       this.showScanning();
       this.load();
@@ -281,18 +216,17 @@ export class Screener {
     this.save();
     this.selected = -1;
     this.render();
-    this.restartAdr();
   }
 
   onClick(e) {
     const idea = e.target.closest('[data-idea]');
     if (idea) {
       this.state.idea = idea.dataset.idea; this.sort = null; this.limit = ROWS; this.selected = -1;
-      this.save(); this.render(); this.restartAdr(); return;
+      this.save(); this.render(); return;
     }
     const sector = e.target.closest('[data-sector]');
     if (sector) { this.state.sector = this.state.sector === sector.dataset.sector ? '' : sector.dataset.sector; this.save(); this.render(); return; }
-    if (e.target.closest('[data-more]')) { this.limit = Infinity; this.render(); this.restartAdr(); return; }
+    if (e.target.closest('[data-more]')) { this.limit = Infinity; this.render(); return; }
     const copy = e.target.closest('[data-copy]');
     if (copy) { this.copySymbols(copy); return; }
     const th = e.target.closest('[data-sort]');
@@ -301,7 +235,6 @@ export class Screener {
       const cur = this.sort || IDEAS.find((x) => x.id === this.state.idea).sort;
       this.sort = [key, cur[0] === key ? -cur[1] : key === 's' || key === 'sec' ? 1 : -1];
       this.render();
-      this.restartAdr();
       return;
     }
     const row = e.target.closest('[data-row]');
@@ -392,9 +325,8 @@ export class Screener {
     const scroll = oldWrap?.scrollTop || 0;
     const focused = !!oldWrap && document.activeElement === oldWrap;
     const updated = instantText(d.updated, appZone(), locale, true);
-    const progress = [];
-    if (d.tech.done < d.tech.total) progress.push(t('sc.calcTrends', { done: d.tech.done.toLocaleString(locale), total: d.tech.total.toLocaleString(locale) }));
-    if (this.adrProgress) progress.push(`ADR ${this.adrProgress.done.toLocaleString(locale)}/${this.adrProgress.total.toLocaleString(locale)}`);
+    const progress = d.tech.done < d.tech.total
+      ? [t('sc.calcTrends', { done: d.tech.done.toLocaleString(locale), total: d.tech.total.toLocaleString(locale) })] : [];
     const techNote = progress.length ? ` · ${progress.join(' · ')}` : '';
     const count = all.length > this.shown.length
       ? `${t('sc.matchesCapped', { n: all.length.toLocaleString(locale), max: this.shown.length })} <button class="sc-stat link" data-more>${t('sc.showAll')}</button>`

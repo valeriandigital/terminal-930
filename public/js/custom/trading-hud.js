@@ -55,6 +55,20 @@ function dateInZone(date, zone) {
   }
 }
 
+function secondsInZone(t, zone) {
+  try {
+    const parts = new Intl.DateTimeFormat('en-US', {
+      timeZone: zone || 'UTC', hourCycle: 'h23',
+      hour: '2-digit', minute: '2-digit', second: '2-digit',
+    }).formatToParts(new Date(t * 1000));
+    const get = (type) => Number(parts.find((p) => p.type === type)?.value);
+    return get('hour') * 3600 + get('minute') * 60 + get('second');
+  } catch {
+    const d = new Date(t * 1000);
+    return d.getUTCHours() * 3600 + d.getUTCMinutes() * 60 + d.getUTCSeconds();
+  }
+}
+
 function eventAt(t, zone) {
   if (!Number.isFinite(t)) return null;
   try {
@@ -163,6 +177,10 @@ export class TradingHud {
     this.gen = 0;
     this.symbol = null;
     this.snapshot = null;
+    this.replayAdr = null;
+    this.replayAdrKey = null;
+    this.replayAdrPending = null;
+    this.replayAdrDate = null;
     this.events = [];
     this.earnings = new EarningsEvents(view);
     this.earningsAttached = false;
@@ -232,6 +250,10 @@ export class TradingHud {
     if (this.symbol && this.symbol !== this.view.ticker) {
       this.symbol = null;
       this.snapshot = null;
+      this.replayAdr = null;
+      this.replayAdrKey = null;
+      this.replayAdrPending = null;
+      this.replayAdrDate = null;
       this.events = [];
       this.nextEarning = null;
       this.lastHudHtml = '';
@@ -243,6 +265,10 @@ export class TradingHud {
     this.gen++;
     this.symbol = null;
     this.snapshot = null;
+    this.replayAdr = null;
+    this.replayAdrKey = null;
+    this.replayAdrPending = null;
+    this.replayAdrDate = null;
     this.events = [];
     this.nextEarning = null;
     this.lastHudHtml = '';
@@ -285,6 +311,7 @@ export class TradingHud {
     this.symbol = symbol;
     this.snapshot = snap;
     this.events = events;
+    if (replay) this.loadReplayAdr();
     this.renderHud();
     this.applyMarkers();
   }
@@ -308,6 +335,80 @@ export class TradingHud {
     const now = performance.now();
     if (now - this.lastLiveRender < HUD_LIVE_MS) return;
     this.lastLiveRender = now;
+    if (this.view.replay) this.loadReplayAdr();
+    this.renderHud();
+  }
+
+  replayAdrInput() {
+    const last = this.view.lastBar;
+    if (!last) return null;
+    const zone = this.view.meta?.exchangeTz || 'UTC';
+    const instant = (bar) => Number.isFinite(bar?.utcTime) ? bar.utcTime : this.view.utcAt(bar.time);
+    const lastUtc = instant(last);
+    const date = dateInZone(new Date(lastUtc * 1000), zone);
+
+    if (this.view.tf.daily) return { date, high: last.high, low: last.low };
+
+    const open = this.view.meta?.regularSessionOpen;
+    const close = this.view.meta?.regularSessionClose;
+    let high = -Infinity, low = Infinity;
+    for (let i = this.view.bars.length - 1; i >= 0; i--) {
+      const bar = this.view.bars[i], utc = instant(bar);
+      if (dateInZone(new Date(utc * 1000), zone) !== date) break;
+      if (Number.isFinite(open) && Number.isFinite(close)) {
+        const sec = secondsInZone(utc, zone);
+        const regular = open <= close ? sec >= open && sec < close : sec >= open || sec < close;
+        if (!regular) continue;
+      }
+      high = Math.max(high, bar.high);
+      low = Math.min(low, bar.low);
+    }
+    return {
+      date,
+      high: Number.isFinite(high) ? high : null,
+      low: Number.isFinite(low) ? low : null,
+    };
+  }
+
+  async loadReplayAdr() {
+    if (!this.view.replay || !tradingSettings.tradingHud || !this.eligible()) return;
+    const input = this.replayAdrInput();
+    if (!input) return;
+    const symbol = this.view.ticker;
+    const key = `${symbol}|${input.date}|${input.high ?? ''}|${input.low ?? ''}`;
+    if (key === this.replayAdrKey || key === this.replayAdrPending) return;
+
+    if (this.replayAdrDate !== input.date) {
+      this.replayAdr = null;
+      this.replayAdrDate = input.date;
+    }
+    this.replayAdrPending = key;
+    const gen = this.gen;
+    try {
+      const q = new URLSearchParams({ symbol, date: input.date });
+      if (Number.isFinite(input.high) && Number.isFinite(input.low) && input.low > 0) {
+        q.set('high', String(input.high));
+        q.set('low', String(input.low));
+      }
+      const r = await fetch(apiUrl(`api/trading/adr?${q}`));
+      const data = await r.json();
+      if (!r.ok) throw new Error(data.error || `HTTP ${r.status}`);
+      if (gen !== this.gen || !this.view.replay || symbol !== this.view.ticker || this.replayAdrPending !== key) return;
+      this.replayAdr = Number.isFinite(data.adr) ? data.adr : null;
+      this.replayAdrKey = key;
+      this.renderHud();
+    } catch { /* keep the HUD usable when the auxiliary ADR request fails */ }
+    finally {
+      if (this.replayAdrPending === key) this.replayAdrPending = null;
+    }
+  }
+
+  onReplayStart() {
+    this.replayAdr = null;
+    this.replayAdrKey = null;
+    this.replayAdrPending = null;
+    this.replayAdrDate = null;
+    this.loadReplayAdr();
     this.renderHud();
   }
 
@@ -365,7 +466,8 @@ export class TradingHud {
     }
     this.el.hidden = false;
     const s = this.view.replay ? {} : (this.snapshot || {});
-    const adrText = Number.isFinite(s.adr) ? `${s.adr.toFixed(1)}%` : '—';
+    const adrValue = this.view.replay ? this.replayAdr : s.adr;
+    const adrText = Number.isFinite(adrValue) ? `${adrValue.toFixed(1)}%` : '—';
     const lod = this.liveLod();
     const parts = [
       `<span>ADR20 <b>${adrText}</b></span>`,

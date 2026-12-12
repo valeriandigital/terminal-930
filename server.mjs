@@ -13,7 +13,8 @@ import { fileURLToPath, pathToFileURL } from 'node:url';
 import { gzipSync } from 'node:zlib';
 import { fetchUsList } from './lib/market-lists.mjs';
 import { cleanSpikes, fixFxDailyCloses, fixFxIntradayBars, isStaleHistory, spliceFreshTail } from './lib/clean-bars.mjs';
-import { adr, technicals, buildRow, insights } from './lib/screener.mjs';
+import { technicals, buildRow, insights } from './lib/screener.mjs';
+import { AdrStore, adrFromRatios } from './lib/adr.mjs';
 import { parseFeed, buildNameIndex, buildStories, rankStories, CRYPTO } from './lib/news.mjs';
 import { parseFomc, shapeEcon, shapeEarning, shapeEarnings } from './lib/calendar.mjs';
 import { MARKETS, MARKET_ORDER, FX_FALLBACK, usCountries, quoteCapUsd, shapeIntlEarnings, shapeListings, mergeMarkets } from './lib/markets.mjs';
@@ -238,6 +239,10 @@ function normalizeChart(json, tfCfg) {
     bars = aggregateSessions(bars, tfCfg.aggregate, { anchor, utcAt: chartBucketUtc(tz, off) });
   }
 
+  const regular = m.currentTradingPeriod?.regular;
+  const regularOffset = Number.isFinite(regular?.gmtoffset) ? regular.gmtoffset : off;
+  const regularClock = (t) => Number.isFinite(t) ? ((t + regularOffset) % DAY + DAY) % DAY : null;
+
   const out = {
     meta: {
       symbol: m.symbol,
@@ -250,6 +255,8 @@ function normalizeChart(json, tfCfg) {
       tzOffset: off,
       exchangeTz: tz,
       sessionOpen: sess?.open ?? null, // seconds after midnight, chart time
+      regularSessionOpen: regularClock(regular?.start),
+      regularSessionClose: regularClock(regular?.end),
     },
     bars,
   };
@@ -685,8 +692,10 @@ const universe = async (id) => (await loadUniverse(id)).body;
 const SCREENER_SIZE = 3000; // stocks covered, largest by market cap
 const TECH_SIZE = 1500; // how many of them get the trend metrics
 const TECH_TTL = 6 * 3600 * 1000;
+const ADR_CONCURRENCY = 4;
 const QUOTE_FIELDS = [
-  'shortName', 'regularMarketPrice', 'regularMarketChangePercent', 'regularMarketVolume', 'regularMarketOpen', 'regularMarketDayLow',
+  'shortName', 'regularMarketPrice', 'regularMarketChangePercent', 'regularMarketVolume', 'regularMarketOpen',
+  'regularMarketDayHigh', 'regularMarketDayLow', 'regularMarketTime', 'exchangeTimezoneName',
   'regularMarketPreviousClose', 'averageDailyVolume10Day', 'averageDailyVolume3Month', 'marketCap', 'fiftyDayAverage',
   'twoHundredDayAverage', 'fiftyTwoWeekHigh', 'fiftyTwoWeekLow', 'fiftyTwoWeekChangePercent', 'trailingPE',
   'earningsTimestamp', 'earningsTimestampStart', 'earningsTimestampEnd', 'isEarningsDateEstimate',
@@ -742,8 +751,8 @@ async function screenerQuotes(market, symbols) {
 
 const techCache = new Map(); // symbol -> { t, tech }
 const techJobs = new Map(); // market -> its running job (each market's metrics fill in on their own)
-const adrCache = new Map(); // symbol -> { t, adr }; true ADR20 from daily OHLC, loaded only when needed
-const adrPending = new Map(); // dedupe a chart HUD request and screener request for the same symbol
+let adrStore = new AdrStore({ load: fetchAdrRatios, ttl: TECH_TTL });
+let adrJob = null;
 function refreshTechnicals(market, symbols) {
   if (techJobs.has(market)) return;
   const stale = symbols.filter((sym) => !(techCache.get(sym)?.t > Date.now() - TECH_TTL));
@@ -767,56 +776,78 @@ function refreshTechnicals(market, symbols) {
 
 const tradingSnapshotCache = new Map();
 
-async function symbolAdr(symbol) {
-  const hit = adrCache.get(symbol);
-  if (hit?.t > Date.now() - TECH_TTL) return hit.adr;
-  if (adrPending.has(symbol)) return adrPending.get(symbol);
-
-  const job = (async () => {
-    for (const host of YAHOO_HOSTS) {
-      try {
-        const q = new URLSearchParams({ range: '3mo', interval: '1d', includePrePost: 'false' });
-        const r = await fetch(`https://${host}/v8/finance/chart/${encodeURIComponent(symbol)}?${q}`, {
-          headers: { 'User-Agent': UA, Accept: 'application/json' }, signal: AbortSignal.timeout(12000),
-        });
-        if (!r.ok) continue;
-        const json = await r.json();
-        const quote = json?.chart?.result?.[0]?.indicators?.quote?.[0];
-        if (!quote) continue;
-        const value = adr(quote.high || [], quote.low || []);
-        adrCache.set(symbol, { t: Date.now(), adr: value });
-        return value;
-      } catch { /* try the other Yahoo host */ }
-    }
-    return hit?.adr ?? null;
-  })().finally(() => adrPending.delete(symbol));
-
-  adrPending.set(symbol, job);
-  return job;
+function dayInZone(t, zone) {
+  try {
+    const parts = new Intl.DateTimeFormat('en-US', {
+      timeZone: zone || 'UTC', year: 'numeric', month: '2-digit', day: '2-digit',
+    }).formatToParts(new Date(t * 1000));
+    const get = (type) => parts.find((p) => p.type === type)?.value;
+    return `${get('year')}-${get('month')}-${get('day')}`;
+  } catch {
+    return new Date(t * 1000).toISOString().slice(0, 10);
+  }
 }
 
-async function tradingAdr(symbols) {
-  const unique = [...new Set(symbols)].slice(0, 50);
-  const values = {};
-  // Background screener work deliberately stays below chart/HUD priority.
-  await mapLimit(unique, 2, async (symbol) => { values[symbol] = await symbolAdr(symbol); });
-  return { values };
+async function fetchAdrRatios(symbol, { from = null, to = null } = {}) {
+  const q = new URLSearchParams({ interval: '1d', includePrePost: 'false' });
+  if (Number.isFinite(from) && Number.isFinite(to)) {
+    q.set('period1', String(Math.floor(from)));
+    q.set('period2', String(Math.ceil(to)));
+  } else {
+    q.set('range', '3mo');
+  }
+  const json = await yahooGet(`/v8/finance/chart/${encodeURIComponent(symbol)}?${q}`, TECH_TTL);
+  const result = json?.chart?.result?.[0];
+  const quote = result?.indicators?.quote?.[0];
+  if (!result || !quote) throw new Error('No ADR history');
+  const times = result.timestamp || [], zone = result.meta?.exchangeTimezoneName || 'UTC';
+  const rows = [];
+  for (let i = 0; i < times.length; i++) {
+    const high = quote.high?.[i], low = quote.low?.[i];
+    if (Number.isFinite(high) && Number.isFinite(low) && low > 0) rows.push({ date: dayInZone(times[i], zone), ratio: high / low });
+  }
+  return rows;
+}
+
+function quoteAdrPoint(q) {
+  const high = q?.regularMarketDayHigh, low = q?.regularMarketDayLow, t = q?.regularMarketTime;
+  if (!Number.isFinite(high) || !Number.isFinite(low) || low <= 0 || !Number.isFinite(t)) return null;
+  return { date: dayInZone(t, q.exchangeTimezoneName), ratio: high / low };
+}
+
+function refreshAdr(symbols) {
+  if (adrJob) return;
+  const stale = symbols.filter((symbol) => adrStore.needsRefresh(symbol));
+  if (!stale.length) return;
+  adrJob = mapLimit(stale, ADR_CONCURRENCY, async (symbol) => {
+    await adrStore.get(symbol).catch(() => null);
+  }).then(() => adrStore.write()).finally(() => { adrJob = null; });
+}
+
+async function replayAdr(symbol, date, high, low) {
+  await adrStore.read();
+  const current = Number.isFinite(high) && Number.isFinite(low) && low > 0 ? { date, ratio: high / low } : null;
+  const need = current ? 19 : 20;
+  let prior = adrStore.peek(symbol).filter((row) => row.date < date);
+  if (prior.length < need) {
+    const center = Date.parse(`${date}T12:00:00Z`) / 1000;
+    prior = (await fetchAdrRatios(symbol, { from: center - 180 * DAY, to: center + 2 * DAY }))
+      .filter((row) => row.date < date);
+  }
+  return adrFromRatios(prior, current);
 }
 
 async function tradingSnapshot(symbol) {
   const hit = tradingSnapshotCache.get(symbol);
   if (hit && Date.now() - hit.t < 60000) return hit.body;
 
-  let adrValue = adrCache.get(symbol)?.t > Date.now() - TECH_TTL ? adrCache.get(symbol).adr : null;
   const [quoteRes, adrRes] = await Promise.allSettled([
     yahooQuoteBatch([symbol]),
-    adrValue == null ? symbolAdr(symbol) : Promise.resolve(adrValue),
+    adrStore.get(symbol),
   ]);
   const q = quoteRes.status === 'fulfilled' ? quoteRes.value[0] || {} : {};
-  if (adrValue == null && adrRes.status === 'fulfilled') {
-    adrValue = adrRes.value;
-    adrCache.set(symbol, { t: Date.now(), adr: adrValue });
-  }
+  const ratios = adrRes.status === 'fulfilled' ? adrRes.value : adrStore.peek(symbol);
+  const adrValue = adrFromRatios(ratios, quoteAdrPoint(q));
   const nowSec = Date.now() / 1000;
   const todayUtc = Math.floor(nowSec / DAY) * DAY;
   const earningsCandidates = [q.earningsTimestampStart, q.earningsTimestampEnd, q.earningsTimestamp]
@@ -861,12 +892,16 @@ async function screener(market = 'us') {
   }
   const symbols = top.map((r) => r.s);
   refreshTechnicals(market, symbols.slice(0, TECH_SIZE));
+  if (market === 'us') {
+    await adrStore.read();
+    refreshAdr(symbols);
+  }
   const quotes = await screenerQuotes(market, symbols);
   const now = Date.now() / 1000;
   const rows = top.map((b) => {
-    const row = buildRow(b, quotes.map.get(b.s), techCache.get(b.s)?.tech, now);
-    const cachedAdr = adrCache.get(b.s);
-    row.adr = cachedAdr?.t > Date.now() - TECH_TTL ? cachedAdr.adr : null;
+    const quote = quotes.map.get(b.s);
+    const row = buildRow(b, quote, techCache.get(b.s)?.tech, now);
+    row.adr = market === 'us' ? adrFromRatios(adrStore.peek(b.s), quoteAdrPoint(quote)) : null;
     if (market !== 'us' && b.n) row.n = b.n; // the list's full names (Yahoo's short ones abroad are often cut or in capitals)
     return row;
   });
@@ -879,6 +914,7 @@ async function screener(market = 'us') {
     ...money,
     limited: !quotes.ok, // only the basic list data (Yahoo's quote data was unavailable)
     tech: { done: symbols.slice(0, techTotal).filter((sym) => techCache.has(sym)).length, total: techTotal },
+    adrBusy: market === 'us' && !!adrJob,
     insights: info,
     rows,
   }));
@@ -1461,11 +1497,11 @@ async function handleApi(url, req, res) {
       return sendJson(res, 200, await tradingSnapshot(symbol));
     }
     if (url.pathname === '/api/trading/adr') {
-      const symbols = (p.get('symbols') || '').split(',').map((s) => s.trim().toUpperCase()).filter(Boolean);
-      if (!symbols.length || symbols.length > 50 || symbols.some((s) => !/^[A-Z0-9.\-]{1,12}$/.test(s))) {
-        return sendJson(res, 400, { error: 'bad symbols' });
-      }
-      return sendJson(res, 200, await tradingAdr(symbols));
+      const symbol = (p.get('symbol') || '').trim().toUpperCase();
+      const date = p.get('date') || '';
+      const high = Number(p.get('high')), low = Number(p.get('low'));
+      if (!/^[A-Z0-9.\-]{1,12}$/.test(symbol) || !ISO_DAY.test(date)) return sendJson(res, 400, { error: 'bad ADR request' });
+      return sendJson(res, 200, { adr: await replayAdr(symbol, date, high, low) });
     }
     if (url.pathname === '/api/trading/earnings') {
       const symbol = (p.get('symbol') || '').trim().toUpperCase();
@@ -1580,6 +1616,8 @@ async function routeRequest(req, res) {
  * dataDir: where downloaded history is kept (none: no downloaded history).
  */
 export function startServer({ port = PORT, host = HOST, dataDir = null } = {}) {
+  adrStore = new AdrStore({ dir: dataDir, load: fetchAdrRatios, ttl: TECH_TTL });
+  adrJob = null;
   if (dataDir && !cryptocap.file) cryptocap = new CryptocapStore({ dir: dataDir });
   if (dataDir && !history) history = new History({ dir: dataDir, sources: { yahoo: { first: async () => null, month: null } } });
   return new Promise((resolve, reject) => {
