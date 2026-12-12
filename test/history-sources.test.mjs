@@ -3,7 +3,7 @@
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
 import zlib from 'node:zlib';
-import { unzipFirst, parseBinanceCsv, binanceArchiveUrl, binanceMonth, inUsSession, nyOffset, alpacaSymbol, alpacaBars } from '../lib/history-sources.mjs';
+import { unzipFirst, parseBinanceCsv, binanceArchiveUrl, binanceMonth, inUsSession, nyOffset, alpacaSymbol, alpacaBars, alpacaDailyBars } from '../lib/history-sources.mjs';
 
 let n = 0;
 const ok = async (name, fn) => { await fn(); n++; console.log(`  ok ${name}`); };
@@ -110,6 +110,26 @@ await ok('Alpaca: US tickers only, pages followed, the last 15 minutes left out,
   assert.equal(new URL(pages.asked[0]).searchParams.get('end'), new Date((now - 16 * 60) * 1000).toISOString(), 'ends 16 minutes ago');
   assert.equal(new URL(pages.asked[0]).searchParams.get('feed'), 'sip');
   await assert.rejects(alpacaBars('AAPL', T('2024-03-04T00:00:00Z'), T('2024-03-05T00:00:00Z'), { keyId: 'k', secret: 'bad' }, { fetchFn: fakeFetch(() => ({ status: 403 })), now }), (e) => e.code === 'alpaca-auth');
+});
+
+await ok('Alpaca: bulk daily bars share pagination and append pages per symbol', async () => {
+  const pages = fakeFetch((u) => {
+    const q = new URL(u).searchParams;
+    assert.equal(q.get('symbols'), 'AAPL,MSFT');
+    assert.equal(q.get('timeframe'), '1Day');
+    assert.equal(q.get('adjustment'), 'split');
+    assert.equal(q.get('feed'), 'sip');
+    if (q.get('page_token') === 'p2') return { body: { bars: {
+      AAPL: [{ t: '2024-01-03T05:00:00Z', o: 11, h: 13, l: 10, c: 12, v: 120 }],
+      MSFT: [{ t: '2024-01-03T05:00:00Z', o: 20, h: 22, l: 19, c: 21, v: 200 }],
+    }, next_page_token: null } };
+    return { body: { bars: { AAPL: [{ t: '2024-01-02T05:00:00Z', o: 10, h: 12, l: 9, c: 11, v: 100 }] }, next_page_token: 'p2' } };
+  });
+  const bars = await alpacaDailyBars(['AAPL', 'MSFT'], '2024-01-01', '2024-01-31', { keyId: 'k', secret: 's' }, { fetchFn: pages });
+  assert.deepEqual(bars.get('AAPL').map((b) => b.close), [11, 12]);
+  assert.equal(bars.get('MSFT')[0].close, 21);
+  assert.equal(pages.asked.length, 2);
+  await assert.rejects(alpacaDailyBars(['AAPL'], '2024-01-01', '2024-01-31', { keyId: 'k', secret: 'bad' }, { fetchFn: fakeFetch(() => ({ status: 403 })) }), (e) => e.code === 'alpaca-auth');
 });
 
 console.log(`history-sources: ${n} checks passed`);

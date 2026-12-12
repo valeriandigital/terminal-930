@@ -4,6 +4,7 @@ import assert from 'node:assert/strict';
 import { rsi, technicals, signals, buildRow, insights } from '../lib/screener.mjs';
 import { adr, adrFromRatios } from '../lib/adr.mjs';
 import { applyScreen, IDEAS, fmtCap } from '../public/js/screener.js';
+import { historicalScreenerRow, buildReplayScreener } from '../lib/screener-replay.mjs';
 
 let failed = 0;
 const test = (name, fn) => {
@@ -199,6 +200,59 @@ test('no volume yet means unknown, not zero relative volume', () => {
   assert.equal(r.v, null);
   assert.equal(r.rv, null);
   assert.equal(r.av, 1e6);
+});
+
+
+test('historical screener row ignores live list price, volume and market cap', () => {
+  const bars = Array.from({ length: 260 }, (_, i) => {
+    const close = 50 + i * 0.2;
+    return {
+      time: Date.UTC(2025, 0, 1 + i) / 1000,
+      open: close - 0.5,
+      high: close * 1.025,
+      low: close / 1.025,
+      close,
+      volume: i === 259 ? 3e6 : 1e6,
+    };
+  });
+  const r = historicalScreenerRow({ ...base, p: 999, v: 999, m: 999 }, bars, NOW);
+  assert.equal(r.p, bars.at(-1).close);
+  assert.equal(r.rv, 3);
+  assert.equal(r.m, null);
+  assert.ok(r.adr > 4 && r.adr < 6);
+  assert.ok(r.d50 > 0 && r.d200 > 0);
+});
+
+test('replay screener returns the same row shape without current fundamentals', () => {
+  const bars = Array.from({ length: 260 }, (_, i) => ({
+    time: Date.UTC(2025, 0, 1 + i) / 1000,
+    open: 100 + i,
+    high: 102 + i,
+    low: 99 + i,
+    close: 101 + i,
+    volume: 1e6,
+  }));
+  const built = buildReplayScreener([{ ...base, m: 9e12 }], new Map([['TEST', bars]]), NOW);
+  assert.equal(built.rows.length, 1);
+  assert.equal(built.rows[0].m, null);
+  assert.equal(built.snapshotDate, new Date(bars.at(-1).time * 1000).toISOString().slice(0, 10));
+});
+
+test('replay screener order follows historical liquidity, not current market cap', () => {
+  const bars = (volume) => Array.from({ length: 30 }, (_, i) => ({
+    time: Date.UTC(2025, 0, 1 + i) / 1000,
+    open: 100, high: 103, low: 98, close: 101, volume,
+  }));
+  const universe = [
+    { ...base, s: 'BIG', m: 1e12 },
+    { ...base, s: 'LIQ', m: 1e8 },
+  ];
+  const built = buildReplayScreener(universe, new Map([
+    ['BIG', bars(1e5)],
+    ['LIQ', bars(5e6)],
+  ]), NOW);
+  assert.deepEqual(built.rows.map((r) => r.s), ['LIQ', 'BIG']);
+  assert.ok(built.rows.every((r) => r.m == null));
 });
 
 console.log(failed ? `\n${failed} failed` : '\nall passed');

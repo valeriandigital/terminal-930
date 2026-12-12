@@ -101,9 +101,12 @@ export class Screener {
   constructor({ onPick, getActiveSymbol }) {
     this.onPick = onPick;
     this.getActiveSymbol = getActiveSymbol;
+    this.replayDate = null;
+    this.replayRestore = null;
     this.el = $('#screener');
     this.body = $('#sc-body');
     this.data = null;
+    this.loading = false;
     this.timer = null;
     this.selected = -1;
     this.shown = [];
@@ -134,7 +137,14 @@ export class Screener {
   renderSub() {
     const sub = this.el.querySelector('.sc-sub');
     const m = this.state.market;
-    if (sub) sub.textContent = m === 'us' ? t('app.sc.sub') : `${marketName(m)} · ${t('sc.subHint')}`;
+    if (!sub) return;
+    if (this.replayDate && m === 'us') {
+      sub.textContent = this.data?.snapshotDate
+        ? `${t('app.status.replay')} · ${this.data.snapshotDate}`
+        : t('app.status.replay');
+      return;
+    }
+    sub.textContent = m === 'us' ? t('app.sc.sub') : `${marketName(m)} · ${t('sc.subHint')}`;
   }
 
   showScanning() {
@@ -174,27 +184,75 @@ export class Screener {
 
   toggle() { if (this.isOpen) this.close(); else this.open(); }
 
+  setReplayDate(date) {
+    const next = /^\d{4}-\d{2}-\d{2}$/.test(date || '') ? date : null;
+    if (next === this.replayDate) return;
+    if (next && !this.replayDate) {
+      this.replayRestore = { market: this.state.market, idea: this.state.idea };
+      if (this.state.market !== 'us') {
+        Object.assign(this.replayRestore, {
+          cap: this.state.cap, vol: this.state.vol, sector: this.state.sector, priceMin: this.state.priceMin,
+        });
+        Object.assign(this.state, { market: 'us', sector: '', priceMin: 0 }, marketDefaults('us'));
+      }
+    }
+    this.replayDate = next;
+    if (next && this.state.idea === 'earnings') this.state.idea = 'gainers';
+    if (!next && this.replayRestore) {
+      Object.assign(this.state, this.replayRestore);
+      this.replayRestore = null;
+      this.save();
+    }
+    this.data = null;
+    this.selected = -1;
+    this.limit = ROWS;
+    this.renderSub();
+    if (this.isOpen) {
+      this.showScanning();
+      this.load();
+    }
+  }
+
   async load() {
     clearTimeout(this.timer);
+    if (this.loading) return;
+    this.loading = true;
     const market = this.state.market;
+    const replayDate = market === 'us' ? this.replayDate : null;
+    const sourceKey = replayDate ? `replay:${replayDate}` : `live:${market}`;
+    const currentKey = () => this.state.market === 'us' && this.replayDate
+      ? `replay:${this.replayDate}` : `live:${this.state.market}`;
     try {
-      const r = await fetch(apiUrl(`api/screener?market=${encodeURIComponent(market)}`));
+      const path = replayDate
+        ? `api/screener/replay?before=${encodeURIComponent(replayDate)}`
+        : `api/screener?market=${encodeURIComponent(market)}`;
+      const r = await fetch(apiUrl(path));
       const j = await r.json();
-      if (market !== this.state.market) return; // another market was picked meanwhile (its load is under way)
-      if (!r.ok) throw new Error(j.error || `HTTP ${r.status}`);
-      this.data = j;
-      this.render();
+      if (sourceKey === currentKey()) {
+        if (!r.ok) throw new Error(j.error || `HTTP ${r.status}`);
+        this.data = j;
+        this.renderSub();
+        this.render();
+      }
     } catch (e) {
-      if (market !== this.state.market) return;
-      if (!this.data) this.body.innerHTML = `<div class="st-empty"><b>${t('sc.loadError')}</b><span>${esc(e.message)}</span></div>`;
+      if (sourceKey === currentKey() && !this.data) {
+        this.body.innerHTML = `<div class="st-empty"><b>${t('sc.loadError')}</b><span>${esc(e.message)}</span></div>`;
+      }
+    } finally {
+      this.loading = false;
     }
     if (!this.isOpen) return;
+    if (sourceKey !== currentKey()) {
+      this.load();
+      return;
+    }
+    if (replayDate) return;
     // Poll faster while background market metrics are still warming.
     const busy = this.data && (this.data.tech.done < this.data.tech.total || this.data.adrBusy);
     this.timer = setTimeout(() => this.load(), busy ? 15000 : 60000);
   }
 
-  save() { store.set('screener', this.state); }
+  save() { store.set('screener', this.replayRestore ? { ...this.state, ...this.replayRestore } : this.state); }
 
   onChange(e) {
     const k = e.target.dataset?.f;
@@ -290,6 +348,7 @@ export class Screener {
     const d = this.data;
     if (!d || !this.isOpen) return;
     const st = this.state;
+    const ideas = d.replay ? IDEAS.filter((x) => x.id !== 'earnings') : IDEAS;
     const all = applyScreen(d.rows, { ...st, fx: d.fx === undefined ? 1 : d.fx }, this.sort);
     const capCur = d.capCur || 'USD';
     this.all = all;
@@ -324,8 +383,10 @@ export class Screener {
     const oldWrap = this.body.querySelector('.sc-table-wrap');
     const scroll = oldWrap?.scrollTop || 0;
     const focused = !!oldWrap && document.activeElement === oldWrap;
-    const updated = instantText(d.updated, appZone(), locale, true);
-    const progress = d.tech.done < d.tech.total
+    const updated = d.replay
+      ? `${t('app.status.replay')} · ${d.snapshotDate || '—'}`
+      : instantText(d.updated, appZone(), locale, true);
+    const progress = !d.replay && d.tech.done < d.tech.total
       ? [t('sc.calcTrends', { done: d.tech.done.toLocaleString(locale), total: d.tech.total.toLocaleString(locale) })] : [];
     const techNote = progress.length ? ` · ${progress.join(' · ')}` : '';
     const count = all.length > this.shown.length
@@ -343,13 +404,13 @@ export class Screener {
         <button class="sc-stat link" data-idea="highs">${t('sc.highs')} <b class="up">${i.newHighs}</b></button>
         <button class="sc-stat link" data-idea="lows">${t('sc.lows')} <b class="down">${i.newLows}</b></button>
         <button class="sc-stat link" data-idea="unusual">${t('sc.idea.unusual')} <b>${i.unusualVolume}</b></button>
-        <button class="sc-stat link" data-idea="earnings">${t('sc.idea.earnings')} <b>${i.earnings}</b></button>
+        ${d.replay ? '' : `<button class="sc-stat link" data-idea="earnings">${t('sc.idea.earnings')} <b>${i.earnings}</b></button>`}
       </div>
       <div class="sc-sectors">${i.sectors.slice(0, 4).map(sectorChip).join('')}<span class="sc-dots">…</span>${i.sectors.slice(-3).map(sectorChip).join('')}</div>
-      <div class="sc-ideas" role="tablist">${IDEAS.map((x) => `<button data-idea="${x.id}" class="${x.id === st.idea ? 'on' : ''}" title="${esc(x.hint)}">${esc(x.label)}</button>`).join('')}</div>
+      <div class="sc-ideas" role="tablist">${ideas.map((x) => `<button data-idea="${x.id}" class="${x.id === st.idea ? 'on' : ''}" title="${esc(x.hint)}">${esc(x.label)}</button>`).join('')}</div>
       <div class="sc-filters">
-        <select class="select" data-f="market" aria-label="${esc(t('hm.market'))}" title="${esc(t('hm.market'))}">${MARKETS.map(([k, name]) => `<option value="${k}"${k === st.market ? ' selected' : ''}>${esc(name)}</option>`).join('')}</select>
-        <select class="select" data-f="cap" aria-label="${esc(t('sc.capLabel'))}">${option(CAPS, st.cap)}</select>
+        <select class="select" data-f="market" aria-label="${esc(t('hm.market'))}" title="${esc(t('hm.market'))}"${d.replay ? ' disabled' : ''}>${MARKETS.map(([k, name]) => `<option value="${k}"${k === st.market ? ' selected' : ''}>${esc(name)}</option>`).join('')}</select>
+        <select class="select" data-f="cap" aria-label="${esc(t('sc.capLabel'))}"${d.replay ? ' disabled' : ''}>${option(CAPS, st.cap)}</select>
         <select class="select" data-f="vol" aria-label="${esc(t('sc.volLabel'))}">${option(VOLS, st.vol)}</select>
         <label class="sc-price">ADR ≥ <input type="number" min="0" step="0.5" data-f="adrMin" value="${st.adrMin || ''}" placeholder="0"></label>
         <select class="select" data-f="sector" aria-label="${esc(t('sc.sectorLabel'))}"><option value="">${t('sc.allSectors')}</option>${sectors.map((s) => `<option value="${esc(s)}"${s === st.sector ? ' selected' : ''}>${esc(sectorName(s))}</option>`).join('')}</select>
@@ -357,7 +418,7 @@ export class Screener {
         <span class="muted sc-count">${count}</span>
         ${all.length ? `<button class="sc-stat link" data-copy title="${esc(t('sc.copyTitle', { n: all.length.toLocaleString(locale) }))}">${t('sc.copy')}</button>` : ''}
         <span class="spacer"></span>
-        <span class="muted sc-updated">${d.limited ? `${t('sc.limited')} · ` : ''}${t('sc.updated', { time: updated })}${techNote}</span>
+        <span class="muted sc-updated">${d.replay ? updated : `${d.limited ? `${t('sc.limited')} · ` : ''}${t('sc.updated', { time: updated })}${techNote}`}</span>
       </div>
       <div class="sc-table-wrap" tabindex="0" aria-label="${esc(t('sc.tableLabel'))}">
         ${this.shown.length ? `<table class="sc-table">

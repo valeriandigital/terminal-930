@@ -14,6 +14,7 @@ import { gzipSync } from 'node:zlib';
 import { fetchUsList } from './lib/market-lists.mjs';
 import { cleanSpikes, fixFxDailyCloses, fixFxIntradayBars, isStaleHistory, spliceFreshTail } from './lib/clean-bars.mjs';
 import { technicals, buildRow, insights } from './lib/screener.mjs';
+import { buildReplayScreener } from './lib/screener-replay.mjs';
 import { AdrStore, adrFromRatios } from './lib/adr.mjs';
 import { parseFeed, buildNameIndex, buildStories, rankStories, CRYPTO } from './lib/news.mjs';
 import { parseFomc, shapeEcon, shapeEarning, shapeEarnings } from './lib/calendar.mjs';
@@ -28,7 +29,7 @@ import { offsetAt } from './lib/tz.mjs';
 import { History, ALPACA_NIGHT } from './lib/history.mjs';
 import { CryptocapStore } from './lib/cryptocap.mjs';
 import { monthOf } from './lib/history-store.mjs';
-import { alpacaSymbol, alpacaBars, inUsSession, isUsOvernight, isBinanceProvider, withOvernightBars } from './lib/history-sources.mjs';
+import { alpacaSymbol, alpacaBars, alpacaDailyBars, inUsSession, isUsOvernight, isBinanceProvider, withOvernightBars } from './lib/history-sources.mjs';
 import os from 'node:os';
 
 // The app's version (package.json), reported by /api/health for the desktop app's update notice.
@@ -741,6 +742,11 @@ async function mapLimit(items, limit, fn) {
   await Promise.all(Array.from({ length: Math.min(limit, items.length) }, async () => { while (i < items.length) await fn(items[i++]); }));
 }
 
+async function usScreenerUniverse() {
+  const { rows: all } = await loadUniverse('us-stocks');
+  return all.filter((r) => r.m > 0 && r.p > 0).sort((a, b) => b.m - a.m).slice(0, SCREENER_SIZE);
+}
+
 const quoteCaches = new Map(); // market -> { t, map, ok }
 async function screenerQuotes(market, symbols) {
   const hit = quoteCaches.get(market);
@@ -921,14 +927,92 @@ async function tradingSnapshot(symbol) {
 /** The screener's markets: 'us' (Nasdaq's full list), or a stock market of the heatmap (its largest companies). */
 const isScreenerMarket = (m) => m === 'us' || (Object.hasOwn(HEATMAP_MARKETS, m) && m !== 'crypto');
 
+const REPLAY_SCREENER_CACHE_SIZE = 5;
+const REPLAY_SCREENER_LOOKBACK_DAYS = 400;
+const REPLAY_SCREENER_BATCH_SIZE = 200;
+const replayScreenerCache = new Map();
+const replayScreenerJobs = new Map();
+
+function replayCutoff(day) {
+  const t = Date.parse(`${day}T00:00:00Z`);
+  if (!Number.isFinite(t) || new Date(t).toISOString().slice(0, 10) !== day) return null;
+  return t / 1000;
+}
+
+function cacheReplayScreener(key, body) {
+  if (replayScreenerCache.has(key)) replayScreenerCache.delete(key);
+  replayScreenerCache.set(key, body);
+  while (replayScreenerCache.size > REPLAY_SCREENER_CACHE_SIZE) {
+    replayScreenerCache.delete(replayScreenerCache.keys().next().value);
+  }
+}
+
+/**
+ * EOD market snapshot for the last completed session before the replay cutoff.
+ * It deliberately uses no live Yahoo quote fields, current market cap or current earnings data.
+ */
+async function screenerReplay(before) {
+  const cutoff = replayCutoff(before);
+  if (cutoff == null) throw Object.assign(new Error('Bad replay date'), { status: 400 });
+
+  const hit = replayScreenerCache.get(before);
+  if (hit) {
+    replayScreenerCache.delete(before);
+    replayScreenerCache.set(before, hit);
+    return hit;
+  }
+  if (replayScreenerJobs.has(before)) return replayScreenerJobs.get(before);
+
+  const job = (async () => {
+    if (!history) throw Object.assign(new Error('Downloaded history is required for screener replay'), { status: 409 });
+    await history.ready;
+    const keys = history.settings.alpaca;
+    if (!keys) throw Object.assign(new Error('Alpaca key is required for screener replay'), { status: 409 });
+
+    const universe = await usScreenerUniverse();
+    const pairs = universe
+      .map((base) => ({ base, alpaca: alpacaSymbol(base.s) }))
+      .filter((x) => x.alpaca);
+    const barsBySymbol = new Map();
+    const start = new Date((cutoff - REPLAY_SCREENER_LOOKBACK_DAYS * DAY) * 1000).toISOString();
+    const end = new Date((cutoff - 1) * 1000).toISOString();
+
+    await mapLimit(chunks(pairs, REPLAY_SCREENER_BATCH_SIZE), 2, async (batch) => {
+      const bars = await alpacaDailyBars(batch.map((x) => x.alpaca), start, end, keys);
+      for (const x of batch) barsBySymbol.set(x.base.s, bars.get(x.alpaca) || []);
+    });
+
+    const built = buildReplayScreener(universe, barsBySymbol, cutoff - 1);
+    const body = gzipSync(JSON.stringify({
+      updated: Date.now(),
+      market: 'us',
+      replay: true,
+      source: 'alpaca',
+      before,
+      snapshotDate: built.snapshotDate,
+      fx: null,
+      capCur: 'USD',
+      limited: false,
+      tech: { done: built.rows.length, total: built.rows.length },
+      adrBusy: false,
+      insights: built.insights,
+      rows: built.rows,
+    }));
+    cacheReplayScreener(before, body);
+    return body;
+  })().finally(() => replayScreenerJobs.delete(before));
+
+  replayScreenerJobs.set(before, job);
+  return job;
+}
+
 const screenerCache = new Map(); // market -> { t, body }
 async function screener(market = 'us') {
   const hit = screenerCache.get(market);
   if (hit && Date.now() - hit.t < 30000) return hit.body;
   let top, money = {};
   if (market === 'us') {
-    const { rows: all } = await loadUniverse('us-stocks');
-    top = all.filter((r) => r.m > 0 && r.p > 0).sort((a, b) => b.m - a.m).slice(0, SCREENER_SIZE);
+    top = await usScreenerUniverse();
   } else {
     const list = await marketStocks(market, { getYahooSession, getUsCountries });
     top = list.rows;
@@ -1529,6 +1613,13 @@ async function handleApi(url, req, res) {
       const symbols = (p.get('symbols') || '').split(',').map((s) => s.trim()).filter(Boolean).slice(0, 200);
       return sendJson(res, 200, await yahooQuotes(symbols));
     }
+    if (url.pathname === '/api/screener/replay') {
+      const before = p.get('before') || '';
+      if (!ISO_DAY.test(before)) return sendJson(res, 400, { error: 'bad replay date' });
+      const body = await screenerReplay(before);
+      res.writeHead(200, { 'Content-Type': MIME['.json'], 'Content-Encoding': 'gzip', 'Cache-Control': 'no-store', ...CORS });
+      return res.end(body);
+    }
     if (url.pathname === '/api/screener') {
       const market = p.get('market') || 'us';
       if (!isScreenerMarket(market)) return sendJson(res, 400, { error: 'Unknown market' });
@@ -1664,6 +1755,8 @@ export function startServer({ port = PORT, host = HOST, dataDir = null } = {}) {
   adrStore = new AdrStore({ dir: dataDir, load: fetchAdrRatios, ttl: ADR_TTL });
   adrWarmJob = null;
   replayAdrCache.clear();
+  replayScreenerCache.clear();
+  replayScreenerJobs.clear();
   if (dataDir && !cryptocap.file) cryptocap = new CryptocapStore({ dir: dataDir });
   if (dataDir && !history) history = new History({ dir: dataDir, sources: { yahoo: { first: async () => null, month: null } } });
   return new Promise((resolve, reject) => {

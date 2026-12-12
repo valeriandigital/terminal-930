@@ -44,6 +44,7 @@ import { settings, apiUrl, dataMode } from './env.js';
 import { tradingSettings as customTradingSettings, saveTradingSettings } from './custom/trading-settings.js';
 import { futureBarsSetting } from './future-times.js';
 import { chosenZone, utcSuffix } from './time-display.js';
+import { tzOffset } from './tz.js';
 import { tdCheckKey } from './twelvedata.js';
 import { checkForUpdate } from './update.js';
 import { initHistoryUI, openHistorySettings } from './history-ui.js';
@@ -195,7 +196,14 @@ function saveWorkspace() {
 const chartsEl = $('#charts');
 const views = [];
 let activeView = null;
+let screener = null;
 let maximized = null;
+
+const replayDateOf = (v) => {
+  const clock = v?.replay ? v.replayClock() : null;
+  const off = Number.isFinite(clock) && clock > 0 ? tzOffset('America/New_York', clock) : null;
+  return Number.isFinite(off) ? new Date((clock + off) * 1000).toISOString().slice(0, 10) : null;
+};
 let crosshairOwner = null;
 const allowNotice = createNoticeLimiter(); // notify() toasts, per script
 
@@ -227,7 +235,10 @@ function createView(state) {
     onUpdate: (x) => { if (x === activeView) syncTitle(); trading.onChartUpdate(x); },
     onReplay: (x, event, payload) => {
       trading.onReplay(x, event, payload);
-      if (x === activeView) { syncHeader(); syncStatus(); syncTitle(); }
+      if (x === activeView) {
+        syncHeader(); syncStatus(); syncTitle();
+        if (event !== 'pick') screener?.setReplayDate(replayDateOf(x));
+      }
     },
     onPaperDrag: (x, id, price) => trading.onDrag(x, id, price),
     onQuickTrade: (x, side, qty) => { setActive(x); trading.quickTrade(x, side, qty); },
@@ -391,6 +402,7 @@ function setActive(v, force = false) {
   newsPanel.syncSymbol();
   optionsPanel.syncSymbol();
   trading.onViewChange(v);
+  screener?.setReplayDate(replayDateOf(v));
   saveWorkspace();
 }
 
@@ -1310,10 +1322,11 @@ $('#rp-btn').addEventListener('click', () => {
 });
 
 // Screener: rows open on the active chart.
-const screener = new Screener({
+screener = new Screener({
   onPick: (full) => activeView?.setSymbol(full),
   getActiveSymbol: () => activeView?.state.symbol.replace(/^YAHOO:/, ''),
 });
+screener.setReplayDate(replayDateOf(activeView));
 $('#sc-btn').addEventListener('click', () => screener.toggle());
 
 // Stock heatmap: tiles open on the active chart.

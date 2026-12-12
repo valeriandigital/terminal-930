@@ -69,6 +69,18 @@ await test('unknown files are 404', async () => {
   assert.equal((await get('/nope.js')).status, 404);
 });
 
+await test('screener replay validates its date before touching history', async () => {
+  for (const day of ['2026-99-99', '2025-02-29']) {
+    const bad = await get(`/api/screener/replay?before=${day}`);
+    assert.equal(bad.status, 400, day);
+    assert.equal((await bad.json()).error, 'Bad replay date');
+  }
+  const noHistory = await get('/api/screener/replay?before=2026-01-02');
+  assert.equal(noHistory.status, 409);
+  assert.match((await noHistory.json()).error, /history/i);
+});
+
+
 await test('a badly encoded path is a 400, and the server keeps running', async () => {
   for (const p of ['/%E0', '/%', '/js/%E0%A4%A.js']) {
     const r = await get(p);
