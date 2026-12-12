@@ -5,6 +5,24 @@ const NEUTRAL = '#787B86';
 const dayOf = (bar) => Math.floor(bar.time / DAY);
 const dayNumber = (date) => Math.floor(Date.parse(`${date}T00:00:00Z`) / 86400000);
 const isoDay = (n) => new Date(n * 86400000).toISOString().slice(0, 10);
+const secondOf = (bar) => bar.time - dayOf(bar) * DAY;
+const inRegular = (bar, open, close) => {
+  const sec = secondOf(bar);
+  return open <= close ? sec >= open && sec < close : sec >= open || sec < close;
+};
+
+/** Whether an earnings result is knowable at the chart's current replay point. */
+export function replayEarningKnown(view, event) {
+  if (!view?.replay || !view.lastBar) return true;
+  const nowDay = dayOf(view.lastBar);
+  const eventDay = dayNumber(event.date);
+  if (nowDay !== eventDay) return nowDay > eventDay;
+  if (event.when !== 'bmo') return false;
+  if (view.tf?.daily) return true;
+  const open = view.meta?.regularSessionOpen;
+  if (!Number.isFinite(open)) return false;
+  return secondOf(view.lastBar) + (view.tf?.sec || 0) >= open;
+}
 
 function reactionIndex(bars, event) {
   const target = dayNumber(event.date);
@@ -73,8 +91,14 @@ export class EarningsEvents {
     this.barsKey = this.currentBarsKey();
     if (!bars.length) return;
     for (const event of this.events) {
-      const i = reactionIndex(bars, event);
+      let i = reactionIndex(bars, event);
       if (i < 0) continue; // future event: the HUD shows it until a real reaction bar exists
+      const open = this.view.meta?.regularSessionOpen;
+      const close = this.view.meta?.regularSessionClose;
+      if (!this.view.tf?.daily && Number.isFinite(open) && Number.isFinite(close)) {
+        while (i < bars.length && !inRegular(bars[i], open, close)) i++;
+        if (i >= bars.length) continue;
+      }
       const id = this.id(event);
       const item = { i, id, event: { ...event, reactionDate: isoDay(dayOf(bars[i])) } };
       this.items.push(item);
@@ -119,7 +143,8 @@ export class EarningsEvents {
       ctx.textBaseline = 'middle';
       for (const item of visible) {
         const x = Math.round(item.x);
-        ctx.fillStyle = item.event.surprise > 0 ? UP : item.event.surprise < 0 ? DOWN : NEUTRAL;
+        const surprise = replayEarningKnown(this.view, item.event) ? item.event.surprise : null;
+        ctx.fillStyle = surprise > 0 ? UP : surprise < 0 ? DOWN : NEUTRAL;
         ctx.fillText('E', x, y + 0.5);
         this.hits.push({ x, y, id: item.id });
       }

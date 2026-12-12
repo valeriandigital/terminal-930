@@ -2,7 +2,7 @@ import { apiUrl, dataMode } from '../env.js';
 import { esc } from '../util.js';
 import { locale } from '../i18n.js';
 import { tradingSettings } from './trading-settings.js';
-import { EarningsEvents } from './earnings-events.js';
+import { EarningsEvents, replayEarningKnown } from './earnings-events.js';
 
 const DAY = 86400;
 const SNAPSHOT_TTL = 60000;
@@ -493,10 +493,14 @@ export class TradingHud {
     const report = new Date(`${event.date}T12:00:00Z`).toLocaleDateString(locale, { year: 'numeric', month: 'short', day: 'numeric' });
     const reaction = event.reactionDate && event.reactionDate !== event.date
       ? new Date(`${event.reactionDate}T12:00:00Z`).toLocaleDateString(locale, { month: 'short', day: 'numeric' }) : null;
-    const surpriseClass = event.surprise > 0 ? 'up' : event.surprise < 0 ? 'down' : '';
-    const today = Math.floor(Date.now() / 86400000);
+    const known = replayEarningKnown(this.view, event);
+    const actual = known ? event.act : null;
+    const surprise = known ? event.surprise : null;
+    const surpriseClass = surprise > 0 ? 'up' : surprise < 0 ? 'down' : '';
+    const today = this.view.replay && this.view.lastBar
+      ? barDay(this.view.lastBar) : dayNumber(dateInZone(new Date(), this.view.meta?.exchangeTz));
     const eventDay = dayNumber(event.date);
-    const reported = event.act != null || event.surprise != null || eventDay < today;
+    const reported = known && (actual != null || surprise != null || eventDay < today);
     const recent = reported && eventDay >= today - 7 && eventDay <= today;
     this.openEventId = this.earnings.id(event);
     this.pop.innerHTML = `
@@ -504,9 +508,9 @@ export class TradingHud {
       <div class="earnings-pop-row"><span>${reported ? 'Reported' : 'Scheduled'}</span><b>${esc(report)} · ${esc(whenLong(event.when))}</b></div>
       ${event.estimated ? '<div class="earnings-pop-row"><span>Status</span><b>Yahoo estimate</b></div>' : ''}
       ${reaction ? `<div class="earnings-pop-row"><span>Reaction bar</span><b>${esc(reaction)}</b></div>` : ''}
-      <div class="earnings-pop-row"><span>EPS</span><b>${event.act ?? '—'}</b></div>
+      <div class="earnings-pop-row"><span>EPS</span><b>${actual ?? '—'}</b></div>
       <div class="earnings-pop-row"><span>Estimate</span><b>${event.est ?? '—'}</b></div>
-      <div class="earnings-pop-row"><span>Surprise</span><b class="${surpriseClass}">${pct(event.surprise)}</b></div>
+      <div class="earnings-pop-row"><span>Surprise</span><b class="${surpriseClass}">${pct(surprise)}</b></div>
       ${recent && this.view.hooks.onOpenNews ? '<div class="earnings-pop-actions"><button type="button" data-open-news>Open News</button></div>' : ''}`;
     this.pop.hidden = false;
     const w = 250, h = this.pop.offsetHeight || 150;

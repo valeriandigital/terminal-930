@@ -12,12 +12,45 @@ import {
 import {
   newsSymbol, ago, countdown, filterStories, fmtEcon, countryName, countryLabel, inCountries, countriesSummary, DEFAULT_COUNTRIES,
 } from '../public/js/news.js';
+import { EarningsEvents, replayEarningKnown } from '../public/js/custom/earnings-events.js';
 
 let failed = 0;
 const test = (name, fn) => {
   try { fn(); console.log(`  ok   ${name}`); } catch (e) { failed++; console.log(`  FAIL ${name}\n       ${e.message}`); }
 };
 const NOW = 1_800_000_000;
+const EARN_DAY = Math.floor(Date.UTC(2026, 10, 17) / 1000 / 86400);
+const earnBar = (day, sec) => ({ time: day * 86400 + sec });
+const earnView = (day, sec, { daily = false } = {}) => ({
+  replay: {}, lastBar: earnBar(day, sec), bars: [],
+  tf: { daily, sec: daily ? 86400 : 300 },
+  meta: { regularSessionOpen: 9.5 * 3600, regularSessionClose: 16 * 3600 },
+});
+
+test('replay earnings hide results until their reaction session', () => {
+  const bmo = { date: '2026-11-17', when: 'bmo' };
+  const amc = { date: '2026-11-17', when: 'amc' };
+  assert.equal(replayEarningKnown(earnView(EARN_DAY - 1, 15 * 3600), bmo), false);
+  assert.equal(replayEarningKnown(earnView(EARN_DAY, 8 * 3600), bmo), false);
+  assert.equal(replayEarningKnown(earnView(EARN_DAY, 9.5 * 3600), bmo), true);
+  assert.equal(replayEarningKnown(earnView(EARN_DAY, 15 * 3600), amc), false);
+  assert.equal(replayEarningKnown(earnView(EARN_DAY + 1, 9.5 * 3600), amc), true);
+});
+
+test('intraday earnings markers skip extended-hours bars', () => {
+  const view = earnView(EARN_DAY, 9.5 * 3600);
+  view.bars = [
+    earnBar(EARN_DAY, 4 * 3600), earnBar(EARN_DAY, 9.5 * 3600),
+    earnBar(EARN_DAY, 16 * 3600 + 300),
+    earnBar(EARN_DAY + 1, 4 * 3600), earnBar(EARN_DAY + 1, 9.5 * 3600),
+  ];
+  const marks = new EarningsEvents(view);
+  marks.setEvents([{ date: '2026-11-17', when: 'bmo' }]);
+  assert.equal(marks.items[0]?.i, 1);
+  marks.setEvents([{ date: '2026-11-17', when: 'amc' }]);
+  assert.equal(marks.items[0]?.i, 4);
+});
+
 
 test('decode: entities (also double-encoded), CDATA and tags', () => {
   assert.equal(decode('St. Louis Fed&apos;s Musalem'), "St. Louis Fed's Musalem");
