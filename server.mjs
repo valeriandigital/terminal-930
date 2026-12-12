@@ -758,7 +758,7 @@ async function screenerQuotes(market, symbols) {
 const techCache = new Map(); // symbol -> { t, tech }
 const techJobs = new Map(); // market -> its running job (each market's metrics fill in on their own)
 let adrStore = new AdrStore({ load: fetchAdrRatios, ttl: ADR_TTL });
-let adrJob = null;
+let adrWarmJob = null;
 const replayAdrCache = new Map();
 function refreshTechnicals(market, symbols) {
   if (techJobs.has(market)) return;
@@ -839,14 +839,14 @@ function quoteAdrPoint(q) {
 }
 
 function refreshAdr(symbols) {
-  if (adrJob) return;
+  if (adrWarmJob) return;
   // One bounded chunk per screener refresh. Closing the screener therefore stops the warm-up after
   // at most this chunk instead of leaving thousands of Yahoo requests running behind the charts.
   const stale = symbols.filter((symbol) => adrStore.needsRefresh(symbol)).slice(0, ADR_BATCH_SIZE);
   if (!stale.length) return;
-  adrJob = mapLimit(stale, ADR_CONCURRENCY, async (symbol) => {
+  adrWarmJob = mapLimit(stale, ADR_CONCURRENCY, async (symbol) => {
     await adrStore.get(symbol).catch(() => null);
-  }).then(() => adrStore.write()).finally(() => { adrJob = null; });
+  }).then(() => adrStore.write()).finally(() => { adrWarmJob = null; });
 }
 
 async function replayAdrBase(symbol, date) {
@@ -859,6 +859,12 @@ async function replayAdrBase(symbol, date) {
   }
 
   let prior = adrStore.peek(symbol).filter((row) => row.date < date);
+  // A recent replay can be covered by the persistent cache, but only after its TTL check: a cache
+  // written during yesterday's session must not turn yesterday's partial range into today's H1/L1.
+  if (prior.length >= 20 && !adrStore.isFresh(symbol)) {
+    await adrStore.get(symbol).catch(() => null);
+    prior = adrStore.peek(symbol).filter((row) => row.date < date);
+  }
   if (prior.length < 20) {
     const center = Date.parse(`${date}T12:00:00Z`) / 1000;
     prior = (await fetchAdrRatios(symbol, { from: center - 180 * DAY, to: center + 2 * DAY }))
@@ -953,7 +959,7 @@ async function screener(market = 'us') {
     ...money,
     limited: !quotes.ok, // only the basic list data (Yahoo's quote data was unavailable)
     tech: { done: symbols.slice(0, techTotal).filter((sym) => techCache.has(sym)).length, total: techTotal },
-    adrBusy: market === 'us' && !!adrJob,
+    adrBusy: market === 'us' && !!adrWarmJob,
     insights: info,
     rows,
   }));
@@ -1656,7 +1662,7 @@ async function routeRequest(req, res) {
  */
 export function startServer({ port = PORT, host = HOST, dataDir = null } = {}) {
   adrStore = new AdrStore({ dir: dataDir, load: fetchAdrRatios, ttl: ADR_TTL });
-  adrJob = null;
+  adrWarmJob = null;
   replayAdrCache.clear();
   if (dataDir && !cryptocap.file) cryptocap = new CryptocapStore({ dir: dataDir });
   if (dataDir && !history) history = new History({ dir: dataDir, sources: { yahoo: { first: async () => null, month: null } } });
