@@ -462,6 +462,7 @@ export class ChartView {
     this.ha = [];
     this.meta = { precision: 2, name: '', exchange: '', symbol: '', tzOffset: 0 };
     this.feed = null;
+    this.loadingFeed = null;
     this.loadGen = 0;
     this.loadingOlder = false;
     this.lastCrosshair = null;
@@ -1908,6 +1909,8 @@ export class ChartView {
     clearInterval(this.replay?.timer);
     VIEWS.delete(this);
     this.loadGen++;
+    this.loadingFeed?.close();
+    this.loadingFeed = null;
     this.feed?.close();
     this.feed = null;
     for (const e of this.compareEntries.values()) e.feed?.close();
@@ -2031,6 +2034,8 @@ export class ChartView {
     }, 180);
     this.pauseReplay();
     const replayClock = this.replay?.clock ?? null;
+    this.loadingFeed?.close();
+    this.loadingFeed = null;
     this.feed?.close();
     this.feed = null;
     this.timeframeWindow = false;
@@ -2047,6 +2052,7 @@ export class ChartView {
 
     const tf = this.tf;
     const f = createFeed(this.state.symbol, tf, { replay: this.replay ? { clock: this.replay.clock } : null });
+    this.loadingFeed = f;
     try {
       const res = await f.loadInitial();
       if (gen !== this.loadGen) { f.close(); return; }
@@ -2094,6 +2100,7 @@ export class ChartView {
         && (!bars.length || this.replayBarEnd(bars[0]) > replayClock) ? f.pendingAsk : null;
       this.bars = bars;
       if (this.replay) { this.resumeReplayOn(bars); if (this.replay) this.replay.more = !!windowMore; }
+      if (this.loadingFeed === f) this.loadingFeed = null;
       this.feed = f;
       this.main.applyOptions({ priceFormat: this.priceFormat() });
       for (const entry of this.live.values()) {
@@ -2152,6 +2159,7 @@ export class ChartView {
       this.updateTitle();
       this.hooks.onChange?.(this);
     } finally {
+      if (this.loadingFeed === f) this.loadingFeed = null;
       clearTimeout(loadingTimer);
       if (gen === this.loadGen) loading.hidden = true;
     }
