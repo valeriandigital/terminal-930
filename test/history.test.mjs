@@ -182,6 +182,35 @@ try {
     assert.deepEqual(JSON.parse(readFileSync(path.join(dir, 'jobs.json'), 'utf8')), [], 'cancelled: not resumed either');
   });
 
+  await ok('a stale replay chart request cancels its in-flight history month', async () => {
+    let markStarted;
+    const started = new Promise((resolve) => { markStarted = resolve; });
+    let aborted = false;
+    const src = {
+      first: async () => FIRST,
+      month: async (_ym, signal) => new Promise((resolve, reject) => {
+        markStarted();
+        const onAbort = () => {
+          aborted = true;
+          reject(signal.reason || new Error('aborted'));
+        };
+        if (signal?.aborted) onAbort();
+        else signal?.addEventListener('abort', onAbort, { once: true });
+      }),
+    };
+    const { h } = make(src);
+    const controller = new AbortController();
+    const pending = h.window(KEY, {
+      from: T('2026-11-01T00:00:00Z'), count: 100, signal: controller.signal,
+    });
+    await started;
+    controller.abort(new Error('stale chart'));
+    const result = await pending;
+
+    assert.equal(aborted, true);
+    assert.match(result.error || '', /stale chart/);
+  });
+
   await ok('opening a chart prefetches its last months quietly', async () => {
     const { h, src } = make();
     const job = await h.prefetch(KEY);
