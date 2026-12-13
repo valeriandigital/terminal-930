@@ -951,7 +951,6 @@ const replayScreenerJobs = new Map();
 const replayScreenerData = new ReplayScreenerData();
 let replayScreenerUniverse = null;
 let replayScreenerUniverseJob = null;
-let replayPrefetchSeq = 0;
 
 function cacheReplayScreener(key, body) {
   if (replayScreenerCache.has(key)) replayScreenerCache.delete(key);
@@ -969,26 +968,6 @@ async function stableReplayUniverse() {
       .finally(() => { replayScreenerUniverseJob = null; });
   }
   return replayScreenerUniverseJob;
-}
-
-function scheduleReplayPrefetch(day, mode, resolution) {
-  // Every settled foreground request invalidates an older speculative timer, even when the new
-  // mode deliberately does no prefetch (1m). Otherwise a stale 5m warmup can start after 5m → 1m.
-  const seq = ++replayPrefetchSeq;
-  if (mode === 'intraday' && resolution === '1m') return;
-  const timer = setTimeout(async () => {
-    if (seq !== replayPrefetchSeq || !history) return;
-    try {
-      await history.ready;
-      if (seq !== replayPrefetchSeq) return;
-      const keys = history.settings.alpaca;
-      if (!keys) return;
-      const universe = await stableReplayUniverse();
-      if (seq !== replayPrefetchSeq) return;
-      await replayScreenerData.prefetchNext(universe, keys, day, { mode, resolution });
-    } catch { /* speculative work must never affect the active replay */ }
-  }, 800);
-  timer.unref?.();
 }
 
 async function screenerReplay({ mode, date = null, at = null, resolution = '5m' }) {
@@ -1672,10 +1651,7 @@ async function handleApi(url, req, res) {
       // Do not write to a dead response or start speculative work for a client that is gone.
       if (req.destroyed || res.destroyed) return;
       res.writeHead(200, { 'Content-Type': MIME['.json'], 'Content-Encoding': 'gzip', 'Cache-Control': 'no-store', ...CORS });
-      res.end(body);
-      const replayDay = query.mode === 'eod' ? query.date : dayInZone(query.at, 'America/New_York');
-      scheduleReplayPrefetch(replayDay, query.mode, query.resolution || '5m');
-      return;
+      return res.end(body);
     }
     if (url.pathname === '/api/screener') {
       const market = p.get('market') || 'us';
@@ -1816,7 +1792,6 @@ export function startServer({ port = PORT, host = HOST, dataDir = null } = {}) {
   replayScreenerData.reset();
   replayScreenerUniverse = null;
   replayScreenerUniverseJob = null;
-  replayPrefetchSeq++;
   if (dataDir && !cryptocap.file) cryptocap = new CryptocapStore({ dir: dataDir });
   if (dataDir && !history) history = new History({ dir: dataDir, sources: { yahoo: { first: async () => null, month: null } } });
   return new Promise((resolve, reject) => {
