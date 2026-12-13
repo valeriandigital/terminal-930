@@ -205,6 +205,43 @@ await ok('a failed replay batch aborts its sibling and does not start later batc
   assert.deepEqual(aborted, ['MSFT']);
 });
 
+await ok('a resolution change during the shared daily load does not start the old intraday resolution later', async () => {
+  const asked = [];
+  let releaseDaily;
+  let markDailyStarted;
+  const dailyStarted = new Promise((resolve) => { markDailyStarted = resolve; });
+  const dailyGate = new Promise((resolve) => { releaseDaily = resolve; });
+  const loadBars = async (symbols, timeframe, start) => {
+    asked.push(timeframe);
+    if (timeframe === '1Day') {
+      markDailyStarted();
+      await dailyGate;
+    }
+    const out = new Map();
+    const t = timeframe === '1Day' ? T(start.slice(0, 10) + 'T05:00:00Z') : T(start);
+    for (const symbol of symbols) out.set(symbol, [{ time: t, open: 10, high: 12, low: 9, close: 11, volume: 100 }]);
+    return out;
+  };
+  const cache = new ReplayScreenerData({ loadBars, batchSize: 200, concurrency: 1 });
+  const universe = [{ s: 'AAPL' }];
+  const keys = { keyId: 'k', secret: 's' };
+
+  const five = cache.load(universe, keys, '2024-01-03', {
+    mode: 'intraday', at: T('2024-01-03T16:00:00Z'), resolution: '5m',
+  }).then(() => null, (e) => e);
+  await dailyStarted;
+  const one = cache.load(universe, keys, '2024-01-03', {
+    mode: 'intraday', at: T('2024-01-03T16:00:00Z'), resolution: '1m',
+  });
+  releaseDaily();
+  const fiveError = await five;
+  await one;
+
+  assert.match(fiveError?.message || '', /Superseded replay context/);
+  assert.ok(asked.includes('1Min'), asked.join(','));
+  assert.ok(!asked.includes('5Min'), 'the stale 5m call must not start after the daily gate opens');
+});
+
 await ok('a rapid distant replay jump aborts the old cold window instead of filling the years between', async () => {
   const asked = [];
   let markStarted;
