@@ -2678,9 +2678,12 @@ export class ChartView {
     return lag >= 0 && lag < this.tf.sec ? visible : clock;
   }
 
-  positionReplayAt(i) {
+  replayViewWidth() {
     const range = this.chart.timeScale().getVisibleLogicalRange();
-    const width = range ? Math.max(30, range.to - range.from) : 150;
+    return range ? Math.max(30, range.to - range.from) : 150;
+  }
+
+  positionReplayAt(i, width = this.replayViewWidth()) {
     this.chart.timeScale().setVisibleLogicalRange({ from: i - width * 0.8, to: i + width * 0.2 });
   }
 
@@ -2731,6 +2734,7 @@ export class ChartView {
     while (i >= 0 && this.replayBarEnd(r.all[i]) > r.clock + 1) i--;
 
     const old = r.idx;
+    const width = reposition ? this.replayViewWidth() : null;
     r.idx = i;
     r.noData = i < 0;
     r.symbol = this.state.symbol;
@@ -2742,7 +2746,7 @@ export class ChartView {
       this.bars = i < 0 ? [] : r.all.slice(0, i + 1);
       this.renderAll(false, true);
     }
-    if (reposition && i >= 0) this.positionReplayAt(i);
+    if (reposition && i >= 0) this.positionReplayAt(i, width);
     r.price = this.lastBar?.close ?? null;
     r.priceTime = this.replayBarEnd(this.lastBar) ?? null;
     if (r.more && r.all.length - i < replayTopUpBars(this.tf)) this.topUpReplay();
@@ -2987,8 +2991,9 @@ export class ChartView {
     };
     this.setExtended(null);
     this.bars = all.slice(0, i + 1);
+    const width = this.replayViewWidth();
     this.renderAll(false, true);
-    this.positionReplayAt(i);
+    this.positionReplayAt(i, width);
     this.replay.clock = this.replayClock();
     this.replay.price = this.lastBar?.close;
     this.replay.priceTime = this.replayBarEnd(this.lastBar) ?? this.replay.clock;
