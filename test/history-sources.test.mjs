@@ -192,9 +192,10 @@ await ok('cold 1m replay loads only around the current point and later extends o
   const universe = [{ s: 'AAPL' }];
   const keys = { keyId: 'k', secret: 's' };
 
-  await cache.load(universe, keys, '2024-01-03', {
+  const firstSnapshot = await cache.load(universe, keys, '2024-01-03', {
     mode: 'intraday', at: T('2024-01-03T15:00:00Z'), resolution: '1m',
   });
+  assert.equal(firstSnapshot.intraday.get('AAPL')?.volume, 100);
   const firstMinute = asked.find((x) => x.timeframe === '1Min');
   assert.ok(firstMinute);
   assert.equal(firstMinute.start, '2024-01-03T14:30:00.000Z');
@@ -206,9 +207,10 @@ await ok('cold 1m replay loads only around the current point and later extends o
   });
   assert.equal(asked.length, before, 'a point inside the warmed range uses cache only');
 
-  await cache.load(universe, keys, '2024-01-03', {
+  const extendedSnapshot = await cache.load(universe, keys, '2024-01-03', {
     mode: 'intraday', at: T('2024-01-03T15:40:00Z'), resolution: '1m',
   });
+  assert.equal(extendedSnapshot.intraday.get('AAPL')?.volume, 200, 'the appended tail keeps the earlier cumulative state');
   const minute = asked.filter((x) => x.timeframe === '1Min');
   assert.equal(minute.length, 2);
   assert.equal(minute[1].start, '2024-01-03T15:30:00.000Z', 'extension starts exactly at cached coverage');
