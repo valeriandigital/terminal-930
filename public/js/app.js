@@ -225,11 +225,16 @@ const replayPointOf = (v) => {
 
 const replayLeader = () => views.find((v) => v.replay && !v.replay.linked) || null;
 const replayControlView = () => activeView?.replay?.linked ? (replayLeader() || activeView) : activeView;
+const replayFollowPoint = (v) => {
+  const clock = v.replaySnapshotClock();
+  const date = clock !== v.replay.clock ? v.replayDateOf(v.lastBar) : v.replay.date;
+  return { clock, date };
+};
 
 function syncReplayFollowers(src, resetView = false) {
   if (!ws.sync?.replay || !src?.replay || src.replay.linked) return;
-  const clock = src.replaySnapshotClock();
-  for (const v of views) if (v !== src) v.followReplay(clock, src.replay.date, resetView);
+  const { clock, date } = replayFollowPoint(src);
+  for (const v of views) if (v !== src) v.followReplay(clock, date, resetView);
 }
 
 function stopReplayFollowers() {
@@ -339,8 +344,10 @@ function applyLayout(id) {
     const v = createView(ws.charts[i]);
     ws.charts[i] = v.state;
     views.push(v);
-    if (linkedLeader) v.followReplay(linkedLeader.replaySnapshotClock(), linkedLeader.replay.date);
-    else v.load();
+    if (linkedLeader) {
+      const { clock, date } = replayFollowPoint(linkedLeader);
+      v.followReplay(clock, date);
+    } else v.load();
   }
   chartsEl.dataset.layout = layout.id;
   paneSizes = validSizes(layout, savedSizes[layout.id]);
