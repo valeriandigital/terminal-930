@@ -1348,7 +1348,6 @@ screener = new Screener({
   onPick: (full) => activeView?.setSymbol(full),
   getActiveSymbol: () => activeView?.state.symbol.replace(/^YAHOO:/, ''),
 });
-syncReplayConsumers(activeView);
 $('#sc-btn').addEventListener('click', () => screener.toggle());
 
 // Stock heatmap: tiles open on the active chart.
@@ -1361,6 +1360,8 @@ const newsPanel = new NewsPanel({
   getActiveSymbol: () => activeView?.state.symbol,
 });
 $('#nw-btn').addEventListener('click', () => newsPanel.toggle());
+
+syncReplayConsumers(activeView);
 
 // Options: the option chain of the active chart's symbol; a contract opens its own chart there.
 const optionsPanel = new OptionsPanel({
