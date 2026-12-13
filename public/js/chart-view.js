@@ -2679,6 +2679,9 @@ export class ChartView {
     clock = Number(clock);
     if (!Number.isFinite(clock) || clock <= 0 || (this.replay && !this.replay.linked)) return false;
     if (!this.replay) {
+      this.replayPick = false;
+      this.q('.rp-banner').hidden = true;
+      this.q('.rp-pick').hidden = true;
       this.replay = {
         all: [], idx: -1, playing: false, speed: 1, timer: null,
         clock, date, noData: false, symbol: this.state.symbol, price: null, priceTime: null, linked: true,
