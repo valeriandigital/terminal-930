@@ -179,6 +179,53 @@ await ok('replay screener fetches only the selected intraday resolution and reus
   assert.equal(asked.filter((x) => x.timeframe === '1Min').length, 1, '1m is fetched only when selected');
 });
 
+await ok('1m replay is cached for the selected day but never prefetches another full-market minute session', async () => {
+  const asked = [];
+  const loadBars = async (symbols, timeframe, start) => {
+    asked.push({ timeframe, start });
+    const out = new Map();
+    const t = timeframe === '1Day' ? T(start.slice(0, 10) + 'T05:00:00Z') : T(start);
+    for (const symbol of symbols) out.set(symbol, [{ time: t, open: 10, high: 12, low: 9, close: 11, volume: 100 }]);
+    return out;
+  };
+  const cache = new ReplayScreenerData({ loadBars, batchSize: 200, concurrency: 1 });
+  const universe = [{ s: 'AAPL' }];
+  const keys = { keyId: 'k', secret: 's' };
+
+  await cache.load(universe, keys, '2024-01-03', {
+    mode: 'intraday', at: T('2024-01-03T15:00:00Z'), resolution: '1m',
+  });
+  const before = asked.length;
+  assert.equal(await cache.prefetchNext(universe, keys, '2024-01-03', { mode: 'intraday', resolution: '1m' }), null);
+  assert.equal(asked.length, before, 'no next-day 1m network work');
+});
+
+await ok('a failed replay batch aborts its sibling and does not start later batches', async () => {
+  const started = [];
+  const aborted = [];
+  const loadBars = async (symbols, _timeframe, _start, _end, _keys, { signal } = {}) => {
+    const symbol = symbols[0];
+    started.push(symbol);
+    if (symbol === 'AAPL') throw new Error('boom');
+    await new Promise((resolve, reject) => {
+      const timer = setTimeout(resolve, 200);
+      signal?.addEventListener('abort', () => {
+        clearTimeout(timer);
+        aborted.push(symbol);
+        reject(signal.reason || new Error('aborted'));
+      }, { once: true });
+    });
+    return new Map([[symbol, []]]);
+  };
+  const cache = new ReplayScreenerData({ loadBars, batchSize: 1, concurrency: 2 });
+  const keys = { keyId: 'k', secret: 's' };
+
+  await assert.rejects(cache.load([{ s: 'AAPL' }, { s: 'MSFT' }, { s: 'GOOG' }], keys, '2024-01-03', { mode: 'eod' }), /boom/);
+  assert.ok(started.includes('MSFT'), started.join(','));
+  assert.ok(!started.includes('GOOG'), 'a third batch must not start after the first failure');
+  assert.deepEqual(aborted, ['MSFT']);
+});
+
 await ok('EOD replay never fetches intraday data, including its next-day prefetch', async () => {
   const asked = [];
   const loadBars = async (symbols, timeframe) => {
