@@ -2703,9 +2703,15 @@ export class ChartView {
     const firstDate = this.replayDateOf(this.replay.all[0]);
     const lastDate = this.replayDateOf(this.replay.all[this.replay.all.length - 1]);
     const outsideWindow = date && ((firstDate && date < firstDate) || (lastDate && date > lastDate));
-    const movedDateWhileLoading = !this.replay.all.length && this.loadingFeed && previousDate && date && previousDate !== date;
-    if (outsideWindow || movedDateWhileLoading) this.load();
-    else if (this.replay.all.length) this.syncLinkedReplay();
+    const movedEmptyDate = !this.replay.all.length && previousDate && date && previousDate !== date;
+    if (outsideWindow || movedEmptyDate) {
+      this.replay.all = [];
+      this.replay.idx = -1;
+      this.replay.noData = true;
+      this.bars = [];
+      this.renderAll(false, true);
+      this.load();
+    } else if (this.replay.all.length) this.syncLinkedReplay();
     return true;
   }
 
