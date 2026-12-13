@@ -226,10 +226,10 @@ const replayPointOf = (v) => {
 const replayLeader = () => views.find((v) => v.replay && !v.replay.linked) || null;
 const replayControlView = () => activeView?.replay?.linked ? (replayLeader() || activeView) : activeView;
 
-function syncReplayFollowers(src) {
+function syncReplayFollowers(src, resetView = false) {
   if (!ws.sync?.replay || !src?.replay || src.replay.linked) return;
   const clock = src.replaySnapshotClock();
-  for (const v of views) if (v !== src) v.followReplay(clock, src.replay.date);
+  for (const v of views) if (v !== src) v.followReplay(clock, src.replay.date, resetView);
 }
 
 function stopReplayFollowers() {
@@ -276,7 +276,7 @@ function createView(state) {
         screener?.setReplayPoint(null);
       } else if (ws.sync?.replay && x.replay && !x.replay.linked
         && ['start', 'bar', 'bridge', 'resume'].includes(event)) {
-        syncReplayFollowers(x);
+        syncReplayFollowers(x, event === 'start');
         syncReplayConsumers(x);
       }
       if (x === activeView) {
