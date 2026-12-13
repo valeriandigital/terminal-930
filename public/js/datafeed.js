@@ -713,8 +713,8 @@ class YahooFeed {
     const history = this.server && !this.tf.daily && await historyReady();
 
     if (history && Number.isFinite(this.replay?.clock)) {
-      // Replay goes straight to the historical window it needs. Do not fetch today's intraday
-      // chart first and do not start the normal "latest months" prefetch.
+      // Replay asks directly for the historical window it needs and skips the normal latest-chart
+      // load/prefetch path. The server reuses known screener/Yahoo metadata when it has it.
       this.history = true;
       this.canLoadMore = true;
       const r = await yahooOlder(`YAHOO:${this.ticker}`, this.tf.id, null, {
