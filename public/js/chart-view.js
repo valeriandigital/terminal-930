@@ -2738,6 +2738,7 @@ export class ChartView {
     r.idx = i;
     r.noData = i < 0;
     r.symbol = this.state.symbol;
+    let redrawn = false;
     if (i > old && this.bars.length === old + 1) {
       const from = this.bars.length;
       this.bars.push(...r.all.slice(old + 1, i + 1));
@@ -2745,12 +2746,14 @@ export class ChartView {
     } else if (i !== old || this.bars.length !== Math.max(0, i + 1)) {
       this.bars = i < 0 ? [] : r.all.slice(0, i + 1);
       this.renderAll(false, true);
+      redrawn = true;
     }
     if (reposition && i >= 0) this.positionReplayAt(i, width);
     r.price = this.lastBar?.close ?? null;
     r.priceTime = this.replayBarEnd(this.lastBar) ?? null;
     if (r.more && r.all.length - i < replayTopUpBars(this.tf)) this.topUpReplay();
     this.setStatus('replay');
+    if (redrawn) this.hooks.onUpdate?.(this);
     return true;
   }
 
