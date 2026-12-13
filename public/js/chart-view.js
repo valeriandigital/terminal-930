@@ -2678,8 +2678,14 @@ export class ChartView {
     return lag >= 0 && lag < this.tf.sec ? visible : clock;
   }
 
+  positionReplayAt(i) {
+    const range = this.chart.timeScale().getVisibleLogicalRange();
+    const width = range ? Math.max(30, range.to - range.from) : 150;
+    this.chart.timeScale().setVisibleLogicalRange({ from: i - width * 0.8, to: i + width * 0.2 });
+  }
+
   /** Follows another chart's replay clock without creating a second trading session. */
-  followReplay(clock, date = null) {
+  followReplay(clock, date = null, resetView = false) {
     clock = Number(clock);
     if (!Number.isFinite(clock) || clock <= 0 || (this.replay && !this.replay.linked)) return false;
     if (!this.replay) {
@@ -2711,12 +2717,12 @@ export class ChartView {
       this.bars = [];
       this.renderAll(false, true);
       this.load();
-    } else if (this.replay.all.length) this.syncLinkedReplay();
+    } else if (this.replay.all.length) this.syncLinkedReplay(resetView);
     return true;
   }
 
   /** Applies the leader clock to bars already loaded by the normal Replay feed. */
-  syncLinkedReplay() {
+  syncLinkedReplay(resetView = false) {
     const r = this.replay;
     if (!r?.linked || !r.all.length) return false;
     let i = Math.max(-1, Math.min(r.idx, r.all.length - 1));
@@ -2735,6 +2741,7 @@ export class ChartView {
       this.bars = i < 0 ? [] : r.all.slice(0, i + 1);
       this.renderAll(false, true);
     }
+    if (resetView && i >= 0) this.positionReplayAt(i);
     r.price = this.lastBar?.close ?? null;
     r.priceTime = this.replayBarEnd(this.lastBar) ?? null;
     if (r.more && r.all.length - i < replayTopUpBars(this.tf)) this.topUpReplay();
@@ -2979,10 +2986,8 @@ export class ChartView {
     };
     this.setExtended(null);
     this.bars = all.slice(0, i + 1);
-    const range = this.chart.timeScale().getVisibleLogicalRange();
-    const width = range ? Math.max(30, range.to - range.from) : 150;
     this.renderAll(false, true);
-    this.chart.timeScale().setVisibleLogicalRange({ from: i - width * 0.8, to: i + width * 0.2 });
+    this.positionReplayAt(i);
     this.replay.clock = this.replayClock();
     this.replay.price = this.lastBar?.close;
     this.replay.priceTime = this.replayBarEnd(this.lastBar) ?? this.replay.clock;
