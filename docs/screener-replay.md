@@ -22,7 +22,9 @@ Chart history and screener history remain separate because their workloads are d
 
 While Replay is active, an intraday chart goes directly to the downloaded-history window around the replay clock. For stocks opened from Replay Screener, it also reuses the already-loaded screener metadata instead of fetching today's Yahoo intraday chart just to learn the timezone/type. An arbitrary symbol that has never been seen by Yahoo or the replay universe may still need that one metadata lookup. Replay does not warm the latest months, run the Yahoo 29-day backfill, or open a live stream. The chart History store keeps one canonical Alpaca 1-minute series per symbol and builds 5m/15m/30m from it, so timeframe switches reuse the same downloaded months instead of creating per-timeframe history caches.
 
-A chart feed that is still loading is tracked separately from the active feed. Changing symbol/timeframe or destroying the chart closes that pending feed; its browser history request is aborted, the local server propagates the cancellation into `History.window/older`, and the existing shared-month waiter logic stops the Alpaca download when nobody else still needs it.
+Replay windows are sized by the underlying minute-history budget, not by a fixed number of visible candles. A 1m chart asks for 5000 replay bars, while 5m asks for 1000; both therefore request about the same amount of canonical 1m history. This prevents a 1m → 5m switch from downloading roughly five times more source data just to preserve an arbitrary 5000-candle window. Larger intraday timeframes keep a 500-bar minimum so there is still useful context and room to step forward.
+
+A chart feed that is still loading is tracked separately from the active feed. Changing symbol/timeframe or destroying the chart closes that pending feed; its browser history request is aborted, the local server propagates the cancellation into `History.window/older`, and the existing shared-month waiter logic stops the Alpaca download when nobody else still needs it. An already-aborted caller cannot start new month work.
 
 ## Cache rules
 
@@ -51,9 +53,11 @@ Replay snapshots already loaded for the exact point are reused without another n
 
 ## Replay clock
 
-Changing symbol or timeframe must not change the replay clock. If a new symbol has no chart data at the replay date, the chart stays at the same replay point and shows no historical candle instead of jumping to that symbol's first modern bar.
+Changing symbol or timeframe keeps the exact internal replay clock. If a new symbol has no chart data at the replay date, the chart stays at the same replay point and shows no historical candle instead of jumping to that symbol's first modern bar.
 
-For intraday charts, bar UTC timestamps are used when available, which avoids historical DST errors from applying today's New York offset to an old bar.
+After a switch to a coarser timeframe, the exact internal clock can temporarily sit inside the next candle (for example 10:03 after switching from 1m to 5m while the last completed 5m candle ends at 10:00). Market-wide snapshots such as Screener use the completed candle boundary in that one-sub-bar case, so they cannot see 10:01–10:03 before the 5m chart does. A genuine missing/halted symbol bar does not move the market-wide clock backwards.
+
+For intraday charts and replay paper fills, explicit bar UTC timestamps are used when available, which avoids historical DST errors from applying today's New York offset to an old bar.
 
 ## No future leak
 
