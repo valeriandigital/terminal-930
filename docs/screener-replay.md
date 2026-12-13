@@ -35,9 +35,11 @@ Intraday cache is keyed by `date + resolution`:
 - `5m`: up to 3 sessions.
 - `1m`: up to 2 sessions because one-minute data is much heavier.
 
-A cold intraday request does not download the rest of the trading day. It loads from the session open through the current replay bucket plus 30 bars of headroom. When replay later moves beyond that coverage, only the missing tail is appended to the same cumulative day state. A point still inside the covered range is cache-only. The selected resolution is the only one fetched; there is no mixed “first five minutes at 1m, then 5m” path.
+A cold intraday request loads the complete regular session once. Every later replay point on the same date and Screener resolution is calculated from that cached session, so stepping backward/forward or changing the chart's intraday timeframe does not fetch more whole-market data. The selected Screener resolution is the only one fetched; chart timeframes such as 2m, 10m, 15m or 1h do not create Screener caches of their own.
 
-Whole-market replay data is on-demand only. The 30-bar headroom belongs to the foreground request that needs the current snapshot; there is no detached/background next-date or rest-of-day job. Closing the panel cannot start more replay work. Recently loaded dates stay in the small intraday LRU above.
+Daily history and the selected intraday session are independent and start together on a cold intraday request. They still share the same Alpaca limiter, so provider pacing remains the single request-rate authority.
+
+Whole-market replay data is on-demand only. There is no partial-session loader, next-date prefetch or detached background scan. Closing the panel cannot start more replay work. Recently loaded dates stay in the small intraday LRU above.
 
 ## Request priority
 
@@ -50,6 +52,12 @@ The panel fetches data only while it is open. Closing it aborts the browser requ
 Once a replay table is visible, moving to the next 1m/5m bucket keeps that table on screen until the replacement snapshot arrives. The status line shows the target replay point and elapsed seconds, so replay stepping does not flash the full-panel “Scanning…” placeholder. The same target/time state is shown on the first cold scan. A client request also has a finite timeout instead of waiting indefinitely.
 
 Replay snapshots already loaded for the exact point are reused without another network request.
+
+## Shared replay point
+
+`app.js` derives one market-wide replay point from the active Replay chart and routes it through `syncReplayConsumers()`. Screener is the current historical consumer. Future Replay-aware panels should consume the same point instead of deriving their own clocks or tying themselves to the chart timeframe.
+
+US Heatmap can eventually reuse the historical Screener rows for the same replay point rather than downloading a second copy of whole-market bars. Historical News/Calendar need an archive-capable data source first; live RSS/calendar responses must not be presented as historical just because Replay is active.
 
 ## Replay clock
 
