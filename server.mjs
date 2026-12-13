@@ -471,9 +471,11 @@ async function yahooOlder({ symbol, tf, prepost, overnight = false, before, coun
   const utcAt = chartBucketUtc(info.tz, info.off);
   const fromUtc = Number.isFinite(utcFrom) ? utcFrom : from != null ? toUtc(from) : null;
   const chartFrom = Number.isFinite(utcFrom) ? utcFrom + offsetAt(info.tz, utcFrom, info.off) : from;
-  const opts = { before: toUtc(before), from: fromUtc, force };
+  const opts = { before: toUtc(before), from: fromUtc, force, signal };
   // forward: bars from the requested instant on (a replay far back plays through these), else the ones before `before`.
-  const get = (key, n) => (forward ? history.window(key, { from: opts.from, count: n, force }) : history.older(key, { ...opts, count: n }));
+  const get = (key, n) => (forward
+    ? history.window(key, { from: opts.from, count: n, force, signal })
+    : history.older(key, { ...opts, count: n }));
   let bars, r, alpError = null;
   let alp = alpacaKeyFor(symbol, info);
   if (alp) {
@@ -485,7 +487,12 @@ async function yahooOlder({ symbol, tf, prepost, overnight = false, before, coun
     // 24/5: the overnight session's minutes too, from their own series (small months: no asking), up to
     // where this answer ends, so the night between two answers isn't left out.
     const night = prepost && overnight && r.bars.length
-      ? await history.older({ ...alp, interval: ALPACA_NIGHT }, { before: forward ? r.bars[r.bars.length - 1].time + 60 : opts.before, from: forward ? opts.from : r.bars[0].time, force: true }).then((x) => x.bars, () => [])
+      ? await history.older({ ...alp, interval: ALPACA_NIGHT }, {
+        before: forward ? r.bars[r.bars.length - 1].time + 60 : opts.before,
+        from: forward ? opts.from : r.bars[0].time,
+        force: true,
+        signal,
+      }).then((x) => x.bars, () => [])
       : [];
     const all = night.length ? [...r.bars, ...night.filter((b) => isUsOvernight(b.time))].sort((a, b) => a.time - b.time) : r.bars;
     const mins = all.filter((b) => inUsSession(b.time, prepost && overnight ? 'overnight' : prepost)).map(toChart);
