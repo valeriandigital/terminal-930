@@ -15,7 +15,7 @@ import { YahooDirectStream } from './yahoo-direct.js';
 import { tdBars, tdSearch, tdQuotes } from './twelvedata.js';
 import { store } from './util.js';
 import { t } from './i18n.js';
-import { tfById, basePlan, aggregateUtc, groupBars, utcBucket, sessionStart, overnightStart, multiBase, multiKey, groupMulti, skipsWeekends } from './timeframes.js';
+import { tfById, basePlan, aggregateUtc, groupBars, utcBucket, sessionStart, overnightStart, multiBase, multiKey, groupMulti, skipsWeekends, replayWindowBars } from './timeframes.js';
 import { EXCHANGE_SOURCES, isExchangeSource, ExchangeFeed, exchangeMarket, exchangeList, streamExchangeQuotes } from './crypto-exchanges.js';
 import { CryptocapFeed, streamCryptocapQuotes } from './cryptocap.js';
 import { isFormula, formulaOf, formulaLabel, formulaQuote } from './formula.js';
@@ -721,7 +721,7 @@ class YahooFeed {
         prepost: this.ext,
         overnight: this.night,
         utcFrom: this.replay.clock - 300 * this.tf.sec,
-        count: 5000,
+        count: replayWindowBars(this.tf),
         forward: true,
         signal: this.historyController.signal,
       });
@@ -769,8 +769,9 @@ class YahooFeed {
   }
 
   /** A replay far back: chart bars from `from` on (see BinanceFeed.loadWindow). */
-  async loadWindow(from, count = 5000) {
+  async loadWindow(from, count = null) {
     if (!this.server || !this.history) return null;
+    count ??= replayWindowBars(this.tf);
     this.pendingAsk = null;
     const r = await yahooOlder(`YAHOO:${this.ticker}`, this.tf.id, null, {
       prepost: this.ext, overnight: this.night, from, count, forward: true, signal: this.historyController.signal,
