@@ -425,11 +425,44 @@ function alpacaKeyFor(symbol, info) {
  * Older bars for a Yahoo chart, ready to show (exchange time, grouped like its first load): from the
  * user's Alpaca key for US stocks, else what earlier charts kept. before/from: chart time.
  */
-async function yahooOlder({ symbol, tf, prepost, overnight = false, before, count, from, utcFrom = null, force, forward = false }) {
+function replayListYahooInfo(symbol, prepost) {
+  const base = replayScreenerUniverse?.find((x) => x.s === symbol);
+  if (!base) return null;
+  const now = Date.now() / 1000;
+  const off = nyOffset(now);
+  const sessionOpen = (prepost ? 4 : 9.5) * 3600;
+  return {
+    tz: 'America/New_York',
+    off,
+    sessionOpen,
+    type: 'EQUITY',
+    currency: 'USD',
+    meta: {
+      symbol,
+      name: base.n || symbol,
+      currency: 'USD',
+      exchange: '',
+      type: 'EQUITY',
+      precision: Number.isFinite(base.p) && base.p < 1 ? 4 : 2,
+      price: Number.isFinite(base.p) ? base.p : null,
+      tzOffset: off,
+      exchangeTz: 'America/New_York',
+      sessionOpen,
+      regularSessionOpen: 9.5 * 3600,
+      regularSessionClose: 16 * 3600,
+    },
+  };
+}
+
+async function yahooOlder({ symbol, tf, prepost, overnight = false, before, count, from, utcFrom = null, force, forward = false, signal = null }) {
   const t = parseTf(tf);
   const cfg = t && yahooPlan(t);
   if (!cfg || cfg.daily) return { bars: [], done: true, ask: null };
-  if (!yahooInfo.has(symbol)) await yahooChart(symbol, tf, true, prepost).catch(() => null);
+  if (!yahooInfo.has(symbol)) {
+    const replayInfo = replayListYahooInfo(symbol, prepost);
+    if (replayInfo) yahooInfo.set(symbol, replayInfo);
+    else await yahooChart(symbol, tf, true, prepost).catch(() => null);
+  }
   const info = yahooInfo.get(symbol);
   if (!info) return { bars: [], done: true, ask: null };
   const toUtc = (c) => c - offsetAt(info.tz, c - info.off, info.off);
