@@ -33,11 +33,11 @@ Daily history is one rolling 400-day working window (450 days retained). Nearby 
 Intraday cache is keyed by `date + resolution`:
 
 - `5m`: up to 3 sessions.
-- `1m`: up to 2 sessions because a full one-minute US session is much heavier.
+- `1m`: up to 2 sessions because one-minute data is much heavier.
 
-Only the selected resolution is fetched. There is no mixed “first five minutes at 1m, then 5m” path.
+A cold intraday request does not download the rest of the trading day. It loads from the session open through the current replay bucket plus 30 bars of headroom. When replay later moves beyond that coverage, only the missing tail is appended to the same cumulative day state. A point still inside the covered range is cache-only. The selected resolution is the only one fetched; there is no mixed “first five minutes at 1m, then 5m” path.
 
-Whole-market replay data is on-demand only. The screener does not prefetch the next date in either 1m or 5m mode, so closing the panel cannot leave a hidden next-session scan consuming Alpaca capacity. Recently loaded dates stay in the small intraday LRU above.
+Whole-market replay data is on-demand only. The 30-bar headroom belongs to the foreground request that needs the current snapshot; there is no detached/background next-date or rest-of-day job. Closing the panel cannot start more replay work. Recently loaded dates stay in the small intraday LRU above.
 
 ## Request priority
 
