@@ -173,6 +173,7 @@ export class Screener {
   stopLoadStatus() {
     clearInterval(this.loadStatusTimer);
     this.loadStatusTimer = null;
+    for (const el of this.body.querySelectorAll('.sc-loading')) el.classList.remove('sc-loading');
   }
 
   showLoadStatus(request) {
@@ -186,12 +187,10 @@ export class Screener {
           ? `${this.replayResolution} · ${point.date} · ${instantText(point.at * 1000, 'America/New_York', locale)}`
           : point.date
         : '';
-      if (this.data) {
-        const status = this.body.querySelector('.sc-updated');
-        if (status) status.textContent = [t('sc.scanning'), target, seconds ? `${seconds}s` : ''].filter(Boolean).join(' · ');
-      } else {
-        const status = this.body.querySelector('.st-empty span');
-        if (status) status.textContent = [t('sc.scanningBody'), target, seconds ? `${seconds}s` : ''].filter(Boolean).join(' · ');
+      const status = this.data ? this.body.querySelector('.sc-updated') : this.body.querySelector('.st-empty span');
+      if (status) {
+        status.textContent = [this.data ? t('sc.scanning') : t('sc.scanningBody'), target, seconds ? `${seconds}s` : ''].filter(Boolean).join(' · ');
+        status.classList.add('sc-loading');
       }
     };
     paint();

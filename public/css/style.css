@@ -1109,6 +1109,9 @@ body.popout .hide-popout { display: none; }
 .sc-price input { width: 64px; height: 26px; margin-left: 4px; padding: 0 6px; border: 1px solid var(--border); border-radius: var(--radius); background: var(--panel); color: var(--text); }
 .sc-count { margin-left: 4px; }
 .sc-updated { font-size: 11.5px; }
+.sc-loading { align-self: center; display: inline-flex; align-items: center; gap: 5px; padding: 1px 6px; border-radius: 8px; color: var(--down) !important; background: color-mix(in srgb, var(--down) 9%, transparent); box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--down) 32%, transparent); }
+.sc-loading::before { content: ''; width: 6px; height: 6px; flex: none; border-radius: 50%; background: currentColor; animation: sc-loading-pulse 1s ease-in-out infinite; }
+@keyframes sc-loading-pulse { 50% { opacity: 0.25; } }
 .sc-table-wrap { flex: 1; min-height: 0; overflow: auto; outline: none; }
 .sc-table { width: 100%; border-collapse: collapse; font-variant-numeric: tabular-nums; font-size: 12.5px; }
 .sc-table th { position: sticky; top: 0; z-index: 1; background: var(--panel); color: var(--muted); font-weight: 600; font-size: 11.5px; text-align: right; padding: 6px 10px; border-bottom: 1px solid var(--border); cursor: pointer; white-space: nowrap; user-select: none; }

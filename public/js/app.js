@@ -1977,9 +1977,9 @@ async function updateCheck() {
   selfUpdate(rel);
 }
 
-// The installed Windows app and the Linux AppImage update themselves (desktop/updater.mjs): the notice
-// downloads the new version, then offers a restart (closing the app installs it too). Elsewhere, or
-// if that fails, it stays a link to the release.
+// This custom fork treats upstream releases as notices only. desktop/updater.mjs can self-update
+// only when a developer explicitly configures WICKLINE_UPDATE_FEED; otherwise the notice stays a
+// link to the upstream release.
 let selfRel = null;
 async function selfUpdate(rel) {
   const d = window.wicklineDesktop;

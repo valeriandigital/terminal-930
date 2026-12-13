@@ -252,7 +252,7 @@ app.whenReady().then(async () => {
   // connects. If it can't be set up, the app still opens (without it) rather than not at all.
   await setupProxy({ ses, ipcMain, dir: app.getPath('userData'), isAppUrl }).ready
     .catch((e) => console.error('Could not set up the network proxy:', e));
-  // Updates that install themselves (the installed Windows app, the Linux AppImage): desktop/updater.mjs.
+  // Self-update is available only with an explicitly configured custom feed: desktop/updater.mjs.
   try { setupUpdater({ ipcMain, isAppUrl, getWindow: () => mainWindow }); } catch (e) { console.error('Updater:', e); }
   mainWindow = createMainWindow();
 }).catch(async (e) => {
