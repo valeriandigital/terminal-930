@@ -16,11 +16,14 @@ const FIRST = T('2020-01-15T00:00:00Z');
 /** A source with one bar an hour from FIRST on (called 1m so months count as big), recording the months asked. */
 function fakeSource() {
   const asked = [];
+  const priorities = [];
   return {
     asked,
+    priorities,
     first: async () => FIRST,
-    month: async (ym) => {
+    month: async (ym, _signal, _since, priority) => {
       asked.push(ym);
+      priorities.push(!!priority?.background);
       const { start, end } = monthBounds(ym);
       const bars = [];
       for (let t = Math.max(start, FIRST); t < Math.min(end, NOW); t += 3600) bars.push({ time: t, open: 1, high: 1, low: 1, close: t, volume: 1 });
@@ -47,6 +50,7 @@ try {
     assert.equal(r.bars.length, 100);
     assert.ok(r.bars.every((b) => b.time < before) && r.bars.at(-1).time === before - 3600, 'the newest bar is right before the chart\'s first');
     assert.deepEqual(src.asked, ['2026-10']);
+    assert.deepEqual(src.priorities, [false], 'an active history read uses foreground Alpaca capacity');
     await h.older(KEY, { before, count: 100 });
     assert.deepEqual(src.asked, ['2026-10'], 'a finished month is read from disk the second time');
   });
@@ -184,6 +188,7 @@ try {
     assert.equal(job.quiet, true);
     await waitJob(h, job);
     assert.deepEqual([...src.asked].sort(), ['2026-08', '2026-09', '2026-10', '2026-11']);
+    assert.ok(src.priorities.length && src.priorities.every(Boolean), 'quiet prefetch leaves Alpaca capacity for foreground replay');
     assert.ok(!(await h.status()).jobs.some((j) => j.id === job.id), 'a finished quiet job isn\'t listed');
     await h.updateSettings({ auto: false });
     assert.equal(await h.prefetch(KEY), null, 'automatic downloads off: no prefetch');
