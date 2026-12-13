@@ -2692,7 +2692,9 @@ export class ChartView {
     }
     this.replay.clock = clock;
     this.replay.date = date;
-    if (this.replay.all.length) this.syncLinkedReplay();
+    const firstDate = this.replayDateOf(this.replay.all[0]);
+    if (date && firstDate && firstDate > date) this.load();
+    else if (this.replay.all.length) this.syncLinkedReplay();
     return true;
   }
 
