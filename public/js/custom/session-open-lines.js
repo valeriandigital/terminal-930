@@ -39,7 +39,8 @@ export class SessionOpenLines {
 
   draw(target) {
     const v = this.view;
-    const sessionOpen = Number.isFinite(v.feed?.sessionOpen) ? v.feed.sessionOpen : v.meta?.sessionOpen;
+    const sessionOpen = Number.isFinite(v.meta?.regularSessionOpen) ? v.meta.regularSessionOpen
+      : Number.isFinite(v.feed?.sessionOpen) ? v.feed.sessionOpen : v.meta?.sessionOpen;
     if (!tradingSettings.sessionOpenLines || (v.renderedTfSec ?? v.tf.sec) > 3600 || !Number.isFinite(sessionOpen) || !v.bars.length || !this.chart) return;
 
     const ts = this.chart.timeScale();
