@@ -205,6 +205,80 @@ await ok('a failed replay batch aborts its sibling and does not start later batc
   assert.deepEqual(aborted, ['MSFT']);
 });
 
+await ok('a rapid distant replay jump aborts the old cold window instead of filling the years between', async () => {
+  const asked = [];
+  let markStarted;
+  const started = new Promise((resolve) => { markStarted = resolve; });
+  let calls = 0;
+  const loadBars = async (symbols, timeframe, start, end, _keys, { signal } = {}) => {
+    asked.push({ timeframe, start, end });
+    calls++;
+    if (calls === 1) {
+      markStarted();
+      await new Promise((resolve, reject) => {
+        signal?.addEventListener('abort', () => reject(signal.reason || new Error('aborted')), { once: true });
+      });
+    }
+    const out = new Map();
+    for (const symbol of symbols) out.set(symbol, []);
+    return out;
+  };
+  const cache = new ReplayScreenerData({ loadBars, batchSize: 200, concurrency: 1 });
+  const universe = [{ s: 'AAPL' }];
+  const keys = { keyId: 'k', secret: 's' };
+
+  const old = cache.load(universe, keys, '2020-03-20', { mode: 'eod' }).then(() => null, (e) => e);
+  await started;
+  await cache.load(universe, keys, '2026-03-20', { mode: 'eod' });
+  const oldError = await old;
+
+  assert.match(oldError?.message || '', /Superseded replay range/);
+  const daily = asked.filter((x) => x.timeframe === '1Day');
+  assert.equal(daily.length, 2, JSON.stringify(daily));
+  assert.ok(daily[1].start.startsWith('2025-02-'), daily[1].start);
+  assert.ok(daily[1].end.startsWith('2026-03-21'), daily[1].end);
+});
+
+await ok('changing replay resolution aborts an unfinished intraday scan from the old resolution', async () => {
+  const asked = [];
+  let markFiveStarted;
+  const fiveStarted = new Promise((resolve) => { markFiveStarted = resolve; });
+  let fiveAborted = false;
+  const loadBars = async (symbols, timeframe, start, _end, _keys, { signal } = {}) => {
+    asked.push(timeframe);
+    if (timeframe === '5Min') {
+      markFiveStarted();
+      await new Promise((resolve, reject) => {
+        signal?.addEventListener('abort', () => {
+          fiveAborted = true;
+          reject(signal.reason || new Error('aborted'));
+        }, { once: true });
+      });
+    }
+    const out = new Map();
+    const t = timeframe === '1Day' ? T(start.slice(0, 10) + 'T05:00:00Z') : T(start);
+    for (const symbol of symbols) out.set(symbol, [{ time: t, open: 10, high: 12, low: 9, close: 11, volume: 100 }]);
+    return out;
+  };
+  const cache = new ReplayScreenerData({ loadBars, batchSize: 200, concurrency: 1 });
+  const universe = [{ s: 'AAPL' }];
+  const keys = { keyId: 'k', secret: 's' };
+
+  await cache.load(universe, keys, '2024-01-03', { mode: 'eod' });
+  const five = cache.load(universe, keys, '2024-01-03', {
+    mode: 'intraday', at: T('2024-01-03T16:00:00Z'), resolution: '5m',
+  }).then(() => null, (e) => e);
+  await fiveStarted;
+  await cache.load(universe, keys, '2024-01-03', {
+    mode: 'intraday', at: T('2024-01-03T16:00:00Z'), resolution: '1m',
+  });
+  const fiveError = await five;
+
+  assert.equal(fiveAborted, true);
+  assert.match(fiveError?.message || '', /Superseded replay context/);
+  assert.ok(asked.includes('1Min'), asked.join(','));
+});
+
 await ok('EOD replay never fetches intraday data', async () => {
   const asked = [];
   const loadBars = async (symbols, timeframe) => {
