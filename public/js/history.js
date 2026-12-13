@@ -6,8 +6,10 @@ import { apiUrl, dataMode, hasHistory } from './env.js';
 
 const HEADERS = { 'X-Wickline': '1' };
 
-async function call(path, body) {
-  const init = body === undefined ? { headers: HEADERS } : { method: 'POST', headers: { ...HEADERS, 'Content-Type': 'application/json' }, body: JSON.stringify(body) };
+async function call(path, body, signal = null) {
+  const init = body === undefined
+    ? { headers: HEADERS, signal }
+    : { method: 'POST', headers: { ...HEADERS, 'Content-Type': 'application/json' }, body: JSON.stringify(body), signal };
   const r = await fetch(apiUrl(`api/history/${path}`), init);
   const j = await r.json().catch(() => null);
   if (!r.ok) throw Object.assign(new Error(j?.error || `HTTP ${r.status}`), { status: r.status, code: j?.code });
@@ -33,7 +35,7 @@ export async function cryptoOlder(symbol, tf, before, { count = 2000, from = nul
  * or, forward, the ones from `from` on (a replay's window) → { bars, more, ask }.
  */
 export function yahooOlder(symbol, tf, before, {
-  prepost = false, overnight = false, count = 1500, from = null, utcFrom = null, forward = false,
+  prepost = false, overnight = false, count = 1500, from = null, utcFrom = null, forward = false, signal = null,
 } = {}) {
   const q = new URLSearchParams({ symbol, tf, count: String(count), prepost: prepost ? '1' : '0' });
   if (overnight) q.set('overnight', '1'); // 24/5
@@ -41,7 +43,7 @@ export function yahooOlder(symbol, tf, before, {
   if (from != null) q.set('from', String(Math.floor(from)));
   if (utcFrom != null) q.set('utcFrom', String(Math.floor(utcFrom)));
   if (forward) q.set('forward', '1');
-  return call(`older?${q}`);
+  return call(`older?${q}`, undefined, signal);
 }
 
 /** Crypto: base-interval bars (UTC) from `from` (UTC) on, oldest first: a replay's window. → { bars, more, ask } */
