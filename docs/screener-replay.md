@@ -12,7 +12,7 @@ The 5-minute mode stays on the prior EOD state until the first complete 5-minute
 
 ## Data ownership
 
-- `lib/screener-replay-data.mjs`: whole-market replay history, cache and prefetch.
+- `lib/screener-replay-data.mjs`: whole-market replay history and cache.
 - `lib/screener-replay.mjs`: pure row calculations.
 - `lib/history.mjs`: per-chart downloaded history on disk.
 - `public/js/chart-view.js`: the replay clock and currently visible chart.
@@ -33,11 +33,11 @@ Intraday cache is keyed by `date + resolution`:
 
 Only the selected resolution is fetched. There is no mixed “first five minutes at 1m, then 5m” path.
 
-After a 5m snapshot settles, the next session may be prefetched at background priority. EOD mode prefetches daily data only. A full-market 1m session is deliberately on-demand: the next 1m day is never prefetched because it roughly doubles the heaviest bandwidth/RAM workload. If the user moves elsewhere, irrelevant background intraday jobs are aborted. If the user moves into a 5m day already being prefetched, that same job is promoted instead of duplicated.
+Whole-market replay data is on-demand only. The screener does not prefetch the next date in either 1m or 5m mode, so closing the panel cannot leave a hidden next-session scan consuming Alpaca capacity. Recently loaded dates stay in the small intraday LRU above.
 
 ## Request priority
 
-The shared Alpaca limiter reserves capacity for foreground work. Whole-market background prefetch also runs at concurrency 1, and quiet per-chart History prefetches use the same background priority instead of competing as foreground requests. Alpaca 429 responses are retried only for a bounded period; they cannot leave a replay request waiting forever.
+The shared Alpaca limiter reserves capacity for foreground work. Quiet per-chart History prefetches use background priority instead of competing with an active Replay Screener request. Alpaca 429 responses are retried only for a bounded period; they cannot leave a replay request waiting forever.
 
 ## UI and request lifecycle
 
@@ -55,7 +55,7 @@ For intraday charts, bar UTC timestamps are used when available, which avoids hi
 
 ## No future leak
 
-The cache may contain later bars and a prefetched next day; calculations may not.
+The selected day's cache may contain later bars; calculations may not.
 
 - Daily bars are cut strictly before the replay trading date.
 - Intraday state is selected at or before the canonical replay bucket.
