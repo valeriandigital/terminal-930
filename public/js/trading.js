@@ -201,7 +201,7 @@ export class TradingPanel {
       this.toast(t('trade.toast.replayStart', { balance: money(balance) }));
     } else if (event === 'bar' && view.replayAccount) {
       const acct = view.replayAccount;
-      const start = view.utcAt(payload.time);
+      const start = view.barUtc(payload);
       const end = start + view.tf.sec;
       const fills = start < (acct.clock ?? 0) - 1 ? acct.tick(sym, payload.close, end) : acct.bar(sym, payload, start);
       acct.clock = Math.max(acct.clock ?? 0, end);
