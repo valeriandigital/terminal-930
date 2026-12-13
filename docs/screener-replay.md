@@ -31,6 +31,7 @@ The cache may hold the rest of the historical day and a prefetched next session;
 
 - One rolling daily cache loads the 400-day lookback once and only extends the missing edge when the replay moves.
 - An LRU keeps three intraday sessions. A session contains cumulative 1-minute states for the first five minutes and cumulative 5-minute states for the regular session.
+- Bulk requests use 500-symbol batches. Background prefetch is capped below the foreground Alpaca budget; if the user moves into that day while prefetch is running, the same job is promoted instead of duplicated.
 - After a snapshot is built, the next trading session is prefetched quietly. Weekends are skipped; empty weekdays such as holidays are skipped while looking for the next session.
 - Completed response bodies have a small LRU so moving back to a recently viewed point avoids rebuilding the table.
 
