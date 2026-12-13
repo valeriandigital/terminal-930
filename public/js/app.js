@@ -523,19 +523,24 @@ if (syncChannel) {
 }
 
 function setSync(kind, on) {
-  ws.sync = { ...ws.sync, [kind]: on };
-  saveWorkspace();
-  renderLayoutMenu();
   if (kind === 'replay') {
-    if (on) {
-      const leader = activeView?.replay && !activeView.replay.linked ? activeView : replayLeader();
-      if (leader) syncReplayFollowers(leader);
-    } else {
+    const leaders = views.filter((v) => v.replay && !v.replay.linked);
+    const leader = (activeView?.replay && !activeView.replay.linked ? activeView : null) || leaders[0] || null;
+    if (on) for (const v of leaders) if (v !== leader) v.endReplay();
+    ws.sync = { ...ws.sync, replay: on };
+    if (on && leader) syncReplayFollowers(leader);
+    if (!on) {
       stopReplayFollowers();
       syncReplayConsumers(activeView);
     }
+    saveWorkspace();
+    renderLayoutMenu();
     return;
   }
+
+  ws.sync = { ...ws.sync, [kind]: on };
+  saveWorkspace();
+  renderLayoutMenu();
   if (!on || !activeView) {
     if (kind === 'crosshair' && !on) for (const v of views) v.showCrosshairAt(null);
     return;
