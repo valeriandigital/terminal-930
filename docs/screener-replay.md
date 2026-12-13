@@ -43,9 +43,9 @@ The shared Alpaca limiter reserves capacity for foreground work. Quiet per-chart
 
 ## UI and request lifecycle
 
-The panel fetches data only while it is open. Closing it aborts the browser request, and replay steps while it is closed do not start new screener scans. When the replay point or resolution changes, an obsolete browser request is cancelled immediately instead of blocking the newest request.
+The panel fetches data only while it is open. Closing it aborts the browser request, and replay steps while it is closed do not start new screener scans. An already-started shared server scan may finish and populate the cache instead of throwing away useful work, but closing the panel never starts a next-date/background scan. When the replay point or resolution changes, an obsolete browser request is cancelled immediately instead of blocking the newest request.
 
-Once a replay table is visible, moving to the next 1m/5m bucket keeps that table on screen until the replacement snapshot arrives. The status line shows that a scan is in progress, so replay stepping does not flash the full-panel “Scanning…” placeholder. A client request also has a finite timeout instead of waiting indefinitely.
+Once a replay table is visible, moving to the next 1m/5m bucket keeps that table on screen until the replacement snapshot arrives. The status line shows the target replay point and elapsed seconds, so replay stepping does not flash the full-panel “Scanning…” placeholder. The same target/time state is shown on the first cold scan. A client request also has a finite timeout instead of waiting indefinitely.
 
 Replay snapshots already loaded for the exact point are reused without another network request.
 
