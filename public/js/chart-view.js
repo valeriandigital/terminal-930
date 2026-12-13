@@ -3123,7 +3123,7 @@ export class ChartView {
       if (this.replay !== r) return;
       r.clock = clock;
       r.date = date;
-      this.syncReplayBar();
+      if (!r.linked) this.syncReplayBar();
       this.setStatus('replay');
       this.hooks.onReplay?.(this, 'resume');
     });
