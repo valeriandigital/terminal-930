@@ -2685,7 +2685,7 @@ export class ChartView {
   }
 
   /** Follows another chart's replay clock without creating a second trading session. */
-  followReplay(clock, date = null, resetView = false) {
+  followReplay(clock, date = null, reposition = false) {
     clock = Number(clock);
     if (!Number.isFinite(clock) || clock <= 0 || (this.replay && !this.replay.linked)) return false;
     if (!this.replay) {
@@ -2717,12 +2717,12 @@ export class ChartView {
       this.bars = [];
       this.renderAll(false, true);
       this.load();
-    } else if (this.replay.all.length) this.syncLinkedReplay(resetView);
+    } else if (this.replay.all.length) this.syncLinkedReplay(reposition);
     return true;
   }
 
   /** Applies the leader clock to bars already loaded by the normal Replay feed. */
-  syncLinkedReplay(resetView = false) {
+  syncLinkedReplay(reposition = false) {
     const r = this.replay;
     if (!r?.linked || !r.all.length) return false;
     let i = Math.max(-1, Math.min(r.idx, r.all.length - 1));
@@ -2741,7 +2741,7 @@ export class ChartView {
       this.bars = i < 0 ? [] : r.all.slice(0, i + 1);
       this.renderAll(false, true);
     }
-    if (resetView && i >= 0) this.positionReplayAt(i);
+    if (reposition && i >= 0) this.positionReplayAt(i);
     r.price = this.lastBar?.close ?? null;
     r.priceTime = this.replayBarEnd(this.lastBar) ?? null;
     if (r.more && r.all.length - i < replayTopUpBars(this.tf)) this.topUpReplay();
