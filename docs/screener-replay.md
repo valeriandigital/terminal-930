@@ -20,7 +20,9 @@ The 5-minute mode stays on the prior EOD state until the first complete 5-minute
 
 Chart history and screener history remain separate because their workloads are different: one symbol with deep reusable history vs. thousands of symbols at one replay resolution. They share the same Alpaca request limiter.
 
-While Replay is active, an intraday chart goes directly to the downloaded-history window around the replay clock. It does not first fetch today's Yahoo intraday chart, warm the latest months, run the Yahoo 29-day backfill, or open a live stream. The chart History store keeps one canonical Alpaca 1-minute series per symbol and builds 5m/15m/30m from it, so timeframe switches reuse the same downloaded months instead of creating per-timeframe history caches.
+While Replay is active, an intraday chart goes directly to the downloaded-history window around the replay clock. For stocks opened from Replay Screener, it also reuses the already-loaded screener metadata instead of fetching today's Yahoo intraday chart just to learn the timezone/type. An arbitrary symbol that has never been seen by Yahoo or the replay universe may still need that one metadata lookup. Replay does not warm the latest months, run the Yahoo 29-day backfill, or open a live stream. The chart History store keeps one canonical Alpaca 1-minute series per symbol and builds 5m/15m/30m from it, so timeframe switches reuse the same downloaded months instead of creating per-timeframe history caches.
+
+A chart feed that is still loading is tracked separately from the active feed. Changing symbol/timeframe or destroying the chart closes that pending feed; its browser history request is aborted, the local server propagates the cancellation into `History.window/older`, and the existing shared-month waiter logic stops the Alpaca download when nobody else still needs it.
 
 ## Cache rules
 
