@@ -3,7 +3,7 @@
 import assert from 'node:assert/strict';
 import {
   parseTf, tfById, tfIdOf, makeTf, TF_GROUPS, basePlan, yahooPlan, utcBucket, aggregateUtc, aggregateSessions,
-  sessionStart, guessSessionOpen, groupMulti, multiKey, multiEnd, skipsWeekends,
+  sessionStart, guessSessionOpen, groupMulti, multiKey, multiEnd, skipsWeekends, replayWindowBars,
 } from '../public/js/timeframes.js';
 import { createFeed } from '../public/js/datafeed.js';
 
@@ -64,6 +64,15 @@ test('saved ids from older versions keep working unchanged', () => {
   assert.equal(tfById('1W').sec, 604800);
   assert.equal(tfById('1D').daily, true);
   assert.equal(tfById('4h').daily, false);
+});
+
+test('replay history window keeps the underlying minute budget stable across intraday timeframes', () => {
+  assert.equal(replayWindowBars(tfById('1m')), 5000);
+  assert.equal(replayWindowBars(tfById('2m')), 2500);
+  assert.equal(replayWindowBars(tfById('5m')), 1000);
+  assert.equal(replayWindowBars(tfById('15m')), 500);
+  assert.equal(replayWindowBars(tfById('30m')), 500);
+  assert.equal(replayWindowBars(tfById('1D')), 5000);
 });
 
 test('labels for the header and the interval box', () => {
