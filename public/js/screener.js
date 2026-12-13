@@ -98,6 +98,7 @@ export function applyScreen(rows, { idea = 'gainers', cap = 0, vol = 0, adrMin =
 const ROWS = 300;
 const REPLAY_OPEN = 9.5 * 3600;
 const REPLAY_CLOSE = 16 * 3600;
+const REQUEST_TIMEOUT_MS = 180000;
 
 export class Screener {
   constructor({ onPick, getActiveSymbol }) {
@@ -111,7 +112,9 @@ export class Screener {
     this.resolutionEl.value = this.replayResolution;
     this.body = $('#sc-body');
     this.data = null;
-    this.loading = false;
+    this.dataKey = null;
+    this.request = null;
+    this.loadStatusTimer = null;
     this.timer = null;
     this.selected = -1;
     this.shown = [];
@@ -167,6 +170,33 @@ export class Screener {
       : `<div class="st-empty"><b>${esc(marketName(m))}</b><span>${esc(t('hm.loadingMarket', { market: marketName(m) }))}</span></div>`;
   }
 
+  stopLoadStatus() {
+    clearInterval(this.loadStatusTimer);
+    this.loadStatusTimer = null;
+  }
+
+  showLoadStatus(request) {
+    this.stopLoadStatus();
+    const paint = () => {
+      if (this.request !== request || !this.isOpen || !this.data) return;
+      const status = this.body.querySelector('.sc-updated');
+      if (!status) return;
+      const seconds = Math.max(0, Math.floor((Date.now() - request.started) / 1000));
+      status.textContent = `${t('sc.scanning')}${seconds ? ` · ${seconds}s` : ''}`;
+    };
+    paint();
+    this.loadStatusTimer = setInterval(paint, 1000);
+  }
+
+  abortLoad(reason = 'superseded') {
+    const request = this.request;
+    if (!request) return;
+    request.cancelled = reason;
+    request.controller.abort();
+    if (this.request === request) this.request = null;
+    this.stopLoadStatus();
+  }
+
   get isOpen() { return !this.el.hidden; }
 
   setHeight(h, save = true) {
@@ -192,6 +222,7 @@ export class Screener {
     this.el.hidden = true;
     document.body.classList.remove('screener-open');
     clearTimeout(this.timer);
+    this.abortLoad('closed');
     window.dispatchEvent(new Event('resize'));
   }
 
@@ -228,12 +259,11 @@ export class Screener {
     this.resolutionEl.value = next;
     if (this.replayPoint?.mode !== 'intraday') return;
 
-    this.data = null;
     this.selected = -1;
     this.limit = ROWS;
     this.renderSub();
     if (this.isOpen) {
-      this.showScanning();
+      if (!this.data) this.showScanning();
       this.load();
     }
   }
@@ -267,55 +297,101 @@ export class Screener {
     this.renderSub();
     if (oldKey === newKey) return;
 
-    this.data = null;
+    const preserveReplay = !!next && !!this.data?.replay;
+    if (!preserveReplay) {
+      this.data = null;
+      this.dataKey = null;
+    }
     this.selected = -1;
     this.limit = ROWS;
     if (this.isOpen) {
-      this.showScanning();
+      if (!this.data) this.showScanning();
       this.load();
     }
   }
 
   async load() {
     clearTimeout(this.timer);
-    if (this.loading) return;
-    this.loading = true;
+    if (!this.isOpen) return;
 
     const market = this.state.market;
-    const request = market === 'us' ? this.replayRequest() : null;
-    const sourceKey = request ? `replay:${request.key}` : `live:${market}`;
+    const spec = market === 'us' ? this.replayRequest() : null;
+    const sourceKey = spec ? `replay:${spec.key}` : `live:${market}`;
     const currentKey = () => {
       const cur = this.state.market === 'us' ? this.replayRequest() : null;
       return cur ? `replay:${cur.key}` : `live:${this.state.market}`;
     };
 
-    try {
-      const path = request?.path || `api/screener?market=${encodeURIComponent(market)}`;
-      const r = await fetch(apiUrl(path));
-      const j = await r.json();
-      if (sourceKey === currentKey()) {
+    // Replay snapshots are immutable. Reopening the panel at the same point should use the table
+    // already on screen instead of issuing another whole-market request.
+    if (spec && this.dataKey === sourceKey) return;
+    if (this.request?.key === sourceKey) return this.request.promise;
+
+    // A changed replay point/resolution or live/replay switch makes the old request useless.
+    // Abort it immediately instead of blocking every newer request behind one slow network call.
+    this.abortLoad('superseded');
+    const controller = new AbortController();
+    const request = {
+      key: sourceKey,
+      controller,
+      cancelled: null,
+      timedOut: false,
+      started: Date.now(),
+      promise: null,
+    };
+    this.request = request;
+
+    if (!this.data) this.showScanning();
+    else this.showLoadStatus(request);
+
+    const timeout = setTimeout(() => {
+      if (this.request !== request) return;
+      request.timedOut = true;
+      controller.abort();
+    }, REQUEST_TIMEOUT_MS);
+
+    request.promise = (async () => {
+      try {
+        const path = spec?.path || `api/screener?market=${encodeURIComponent(market)}`;
+        const r = await fetch(apiUrl(path), { signal: controller.signal });
+        const j = await r.json();
+
+        if (request.cancelled || this.request !== request || sourceKey !== currentKey()) return;
         if (!r.ok) throw new Error(j.error || `HTTP ${r.status}`);
+
         this.data = j;
+        this.dataKey = sourceKey;
         this.renderSub();
         this.render();
+      } catch (e) {
+        if (request.cancelled || this.request !== request || sourceKey !== currentKey()) return;
+        const message = request.timedOut ? `${t('sc.loadError')} · ${Math.round(REQUEST_TIMEOUT_MS / 1000)}s` : (e.message || String(e));
+        if (!this.data) {
+          this.body.innerHTML = `<div class="st-empty"><b>${t('sc.loadError')}</b><span>${esc(message)}</span></div>`;
+        } else {
+          const status = this.body.querySelector('.sc-updated');
+          if (status) status.textContent = message;
+        }
+      } finally {
+        clearTimeout(timeout);
+        if (this.request === request) {
+          this.request = null;
+          this.stopLoadStatus();
+        }
       }
-    } catch (e) {
-      if (sourceKey === currentKey() && !this.data) {
-        this.body.innerHTML = `<div class="st-empty"><b>${t('sc.loadError')}</b><span>${esc(e.message)}</span></div>`;
+
+      if (!this.isOpen || request.cancelled) return;
+      if (sourceKey !== currentKey()) {
+        this.load();
+        return;
       }
-    } finally {
-      this.loading = false;
-    }
+      if (spec) return;
 
-    if (!this.isOpen) return;
-    if (sourceKey !== currentKey()) {
-      this.load();
-      return;
-    }
-    if (request) return;
+      const busy = this.data && (this.data.tech.done < this.data.tech.total || this.data.adrBusy);
+      this.timer = setTimeout(() => this.load(), busy ? 15000 : 60000);
+    })();
 
-    const busy = this.data && (this.data.tech.done < this.data.tech.total || this.data.adrBusy);
-    this.timer = setTimeout(() => this.load(), busy ? 15000 : 60000);
+    return request.promise;
   }
 
   save() { store.set('screener', this.replayRestore ? { ...this.state, ...this.replayRestore } : this.state); }
@@ -331,6 +407,7 @@ export class Screener {
       this.limit = ROWS;
       this.selected = -1;
       this.data = null;
+      this.dataKey = null;
       this.renderSub();
       this.showScanning();
       this.load();
