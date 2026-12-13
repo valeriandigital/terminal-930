@@ -2268,7 +2268,11 @@ export class ChartView {
       f.close();
       if (this.replay?.linked) {
         clearInterval(this.replay.timer);
-        this.replay = null;
+        this.replay.all = [];
+        this.replay.idx = -1;
+        this.replay.noData = true;
+        this.replay.price = null;
+        this.replay.priceTime = null;
         this.q('.replay-bar').hidden = true;
       } else if (this.replay) this.endReplay();
       this.bars = [];
@@ -2693,12 +2697,15 @@ export class ChartView {
       this.load();
       return true;
     }
+    const previousDate = this.replay.date;
     this.replay.clock = clock;
     this.replay.date = date;
     const firstDate = this.replayDateOf(this.replay.all[0]);
-    if (date && firstDate && firstDate > date) {
-      if (!this.loadingFeed) this.load();
-    } else if (this.replay.all.length) this.syncLinkedReplay();
+    const lastDate = this.replayDateOf(this.replay.all[this.replay.all.length - 1]);
+    const outsideWindow = date && ((firstDate && date < firstDate) || (lastDate && date > lastDate));
+    const movedDateWhileLoading = !this.replay.all.length && this.loadingFeed && previousDate && date && previousDate !== date;
+    if (outsideWindow || movedDateWhileLoading) this.load();
+    else if (this.replay.all.length) this.syncLinkedReplay();
     return true;
   }
 
@@ -2725,7 +2732,6 @@ export class ChartView {
     r.price = this.lastBar?.close ?? null;
     r.priceTime = this.replayBarEnd(this.lastBar) ?? null;
     if (r.more && r.all.length - i < replayTopUpBars(this.tf)) this.topUpReplay();
-    this.syncReplayBar();
     this.setStatus('replay');
     return true;
   }
