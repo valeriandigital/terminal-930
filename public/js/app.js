@@ -222,6 +222,10 @@ const replayPointOf = (v) => {
     sec: local - day,
   };
 };
+
+function syncReplayConsumers(v) {
+  screener?.setReplayPoint(replayPointOf(v));
+}
 let crosshairOwner = null;
 const allowNotice = createNoticeLimiter(); // notify() toasts, per script
 
@@ -255,7 +259,7 @@ function createView(state) {
       trading.onReplay(x, event, payload);
       if (x === activeView) {
         syncHeader(); syncStatus(); syncTitle();
-        if (event !== 'pick') screener?.setReplayPoint(replayPointOf(x));
+        if (event !== 'pick') syncReplayConsumers(x);
       }
     },
     onPaperDrag: (x, id, price) => trading.onDrag(x, id, price),
@@ -420,7 +424,7 @@ function setActive(v, force = false) {
   newsPanel.syncSymbol();
   optionsPanel.syncSymbol();
   trading.onViewChange(v);
-  screener?.setReplayPoint(replayPointOf(v));
+  syncReplayConsumers(v);
   saveWorkspace();
 }
 
@@ -1344,7 +1348,7 @@ screener = new Screener({
   onPick: (full) => activeView?.setSymbol(full),
   getActiveSymbol: () => activeView?.state.symbol.replace(/^YAHOO:/, ''),
 });
-screener.setReplayPoint(replayPointOf(activeView));
+syncReplayConsumers(activeView);
 $('#sc-btn').addEventListener('click', () => screener.toggle());
 
 // Stock heatmap: tiles open on the active chart.
