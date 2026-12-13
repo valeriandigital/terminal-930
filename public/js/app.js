@@ -208,7 +208,10 @@ const replayPointOf = (v) => {
     return date ? { mode: 'eod', date } : null;
   }
 
-  const at = Number(v.replay.clock);
+  // External replay consumers follow the last completed candle actually visible on the chart.
+  // The internal replay clock may sit inside a coarser candle after a 1m → 5m switch; keeping that
+  // exact clock is useful for navigation/paper trading, but exposing it would leak unseen minutes.
+  const at = Number(v.replayClock());
   const off = Number.isFinite(at) && at > 0 ? tzOffset('America/New_York', at) : null;
   if (!Number.isFinite(off)) return null;
   const local = at + off;
