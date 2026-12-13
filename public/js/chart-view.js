@@ -3099,7 +3099,7 @@ export class ChartView {
     r.priceTime = this.replayBarEnd(this.lastBar) ?? null;
     this.q('.replay-bar').hidden = !!r.linked;
 
-    if (i < 0) this.hooks.onReplay?.(this, 'notice', t('chart.replay.tooFarBack'));
+    if (i < 0 && !r.linked) this.hooks.onReplay?.(this, 'notice', t('chart.replay.tooFarBack'));
 
     queueMicrotask(() => {
       if (this.replay !== r) return;
