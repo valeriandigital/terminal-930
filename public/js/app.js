@@ -228,7 +228,8 @@ const replayControlView = () => activeView?.replay?.linked ? (replayLeader() || 
 
 function syncReplayFollowers(src) {
   if (!ws.sync?.replay || !src?.replay || src.replay.linked) return;
-  for (const v of views) if (v !== src) v.followReplay(src.replay.clock, src.replay.date);
+  const clock = src.replaySnapshotClock();
+  for (const v of views) if (v !== src) v.followReplay(clock, src.replay.date);
 }
 
 function stopReplayFollowers() {
@@ -338,7 +339,7 @@ function applyLayout(id) {
     const v = createView(ws.charts[i]);
     ws.charts[i] = v.state;
     views.push(v);
-    if (linkedLeader) v.followReplay(linkedLeader.replay.clock, linkedLeader.replay.date);
+    if (linkedLeader) v.followReplay(linkedLeader.replaySnapshotClock(), linkedLeader.replay.date);
     else v.load();
   }
   chartsEl.dataset.layout = layout.id;
