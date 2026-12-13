@@ -1648,7 +1648,7 @@ async function handleApi(url, req, res) {
       }
       const body = await screenerReplay(query);
       // The panel may have been closed or superseded while a cold whole-market scan was running.
-      // Do not write to a dead response or start speculative work for a client that is gone.
+      // Do not try to write the finished cached result to a dead response.
       if (req.destroyed || res.destroyed) return;
       res.writeHead(200, { 'Content-Type': MIME['.json'], 'Content-Encoding': 'gzip', 'Cache-Control': 'no-store', ...CORS });
       return res.end(body);
