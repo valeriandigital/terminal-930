@@ -212,7 +212,7 @@ await ok('cold 1m replay loads only around the current point and later extends o
   const minute = asked.filter((x) => x.timeframe === '1Min');
   assert.equal(minute.length, 2);
   assert.equal(minute[1].start, '2024-01-03T15:30:00.000Z', 'extension starts exactly at cached coverage');
-  assert.equal(minute[1].end, '2024-01-03T16:00:00.000Z', 'extension is capped at the close');
+  assert.equal(minute[1].end, '2024-01-03T16:10:00.000Z', 'extension adds only the next 30 one-minute bars');
 });
 
 await ok('1m screener reuses the same day when a 5m chart advances its clock', async () => {
