@@ -91,6 +91,13 @@ export function replayWindowBars(tf) {
   return Math.max(500, Math.min(5000, Math.ceil(5000 / minutes)));
 }
 
+/** Start the next replay window when roughly 500 source minutes remain. */
+export function replayTopUpBars(tf) {
+  if (!tf || tf.daily) return 500;
+  const minutes = Math.max(1, tf.sec / 60);
+  return Math.max(20, Math.min(500, Math.ceil(500 / minutes)));
+}
+
 /** The common timeframes, grouped as in the header's ▾ menu. */
 export const TF_GROUPS = [
   { title: t('tf.group.minutes'), ids: ['1m', '2m', '3m', '5m', '10m', '15m', '30m', '45m'] },
