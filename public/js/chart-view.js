@@ -4,7 +4,7 @@
 
 import * as LWC from '../vendor/lightweight-charts.mjs';
 import { createFeed, tfById, parseSymbol, displayTicker, isCryptoSymbol, sourceName } from './datafeed.js';
-import { tfIdOf } from './timeframes.js';
+import { tfIdOf, replayWindowBars } from './timeframes.js';
 import { INDICATORS, PALETTE, UP, DOWN, defaultParams, indicatorLabel, optionLabel, heikinAshi, heikinAshiAt } from './indicators.js';
 import { DrawingLayer, DRAW_COLORS, SYMBOL_SIZE, TOOLS, isSymbol } from './drawings.js';
 import { ShiftDragMeasure } from './shift-measure.js';
@@ -2083,7 +2083,7 @@ export class ChartView {
         : null;
       if (this.replay && bars.length && f.loadWindow && this.replayBarEnd(bars[0]) > this.replay.clock) {
         // Replaying far back: load only the window around the replay clock, not the months up to today.
-        const w = await f.loadWindow(replayChartTime - 300 * tf.sec).catch(() => null);
+        const w = await f.loadWindow(replayChartTime - 300 * tf.sec, replayWindowBars(tf)).catch(() => null);
         if (gen !== this.loadGen) { f.close(); return; }
         if (w?.bars.length) { bars = w.bars; windowMore = w.more; }
       }
@@ -2599,7 +2599,7 @@ export class ChartView {
     // Further back than the chart: with downloaded history, play from a window around the date (only
     // the months there download), filled in as the replay goes on.
     if (this.bars[0].time > target && this.feed?.loadWindow) {
-      const w = await this.feed.loadWindow(from).catch(() => null);
+      const w = await this.feed.loadWindow(from, replayWindowBars(this.tf)).catch(() => null);
       if (gen !== this.loadGen || !this.replayPick) return;
       if (w?.bars.length) { this.startWindowReplay(w, target); return; }
       if (this.feed.pendingAsk) {
@@ -2645,7 +2645,7 @@ export class ChartView {
     r.fetching = true;
     const f = this.feed;
     const last = r.all[r.all.length - 1].time;
-    f.loadWindow(last + this.tf.sec)
+    f.loadWindow(last + this.tf.sec, replayWindowBars(this.tf))
       .then((w) => {
         if (this.replay !== r || this.feed !== f || !w) return;
         r.all = r.all.concat(w.bars.filter((b) => b.time > last));
@@ -2695,7 +2695,8 @@ export class ChartView {
   replayStep() {
     const r = this.replay;
     if (!r || r.noData || this.replayPick || !this.feed) return false;
-    if (r.more && r.all.length - r.idx < 500) this.topUpReplay();
+    const topUpAt = Math.min(500, Math.max(100, Math.floor(r.all.length * 0.2)));
+    if (r.more && r.all.length - r.idx < topUpAt) this.topUpReplay();
     if (r.idx >= r.all.length - 1) {
       if (r.more) return true; // the next window is on its way: wait for it
       this.pauseReplay();
