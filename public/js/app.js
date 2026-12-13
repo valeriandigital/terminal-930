@@ -149,9 +149,9 @@ function applyHash(state, hash) {
   if (tfIdOf(hash.get('tf'))) state.tf = tfIdOf(hash.get('tf')); // any timeframe: 45m, 4h, 1D…
 }
 
-// What the charts in a layout share: symbol and timeframe off by default,
+// What the charts in a layout share: symbol, timeframe and Replay off by default,
 // the crosshair on.
-const DEFAULT_SYNC = { symbol: false, interval: false, crosshair: true };
+const DEFAULT_SYNC = { symbol: false, interval: false, crosshair: true, replay: false };
 
 function loadWorkspace() {
   const hash = new URLSearchParams(location.hash.slice(1));
@@ -223,8 +223,21 @@ const replayPointOf = (v) => {
   };
 };
 
+const replayLeader = () => views.find((v) => v.replay && !v.replay.linked) || null;
+const replayControlView = () => (ws.sync?.replay ? replayLeader() : null) || activeView;
+
+function syncReplayFollowers(src) {
+  if (!ws.sync?.replay || !src?.replay || src.replay.linked) return;
+  for (const v of views) if (v !== src) v.followReplay(src.replay.clock, src.replay.date);
+}
+
+function stopReplayFollowers() {
+  for (const v of views) if (v.replay?.linked) v.stopReplayFollow();
+}
+
 function syncReplayConsumers(v) {
-  screener?.setReplayPoint(replayPointOf(v));
+  const source = ws.sync?.replay ? (replayLeader() || v) : v;
+  screener?.setReplayPoint(replayPointOf(source));
 }
 let crosshairOwner = null;
 const allowNotice = createNoticeLimiter(); // notify() toasts, per script
@@ -257,9 +270,17 @@ function createView(state) {
     onUpdate: (x) => { if (x === activeView) syncTitle(); trading.onChartUpdate(x); },
     onReplay: (x, event, payload) => {
       trading.onReplay(x, event, payload);
+      if (ws.sync?.replay && event === 'stop') {
+        stopReplayFollowers();
+        screener?.setReplayPoint(null);
+      } else if (ws.sync?.replay && x.replay && !x.replay.linked
+        && ['start', 'bar', 'bridge', 'resume'].includes(event)) {
+        syncReplayFollowers(x);
+        syncReplayConsumers(x);
+      }
       if (x === activeView) {
         syncHeader(); syncStatus(); syncTitle();
-        if (event !== 'pick') syncReplayConsumers(x);
+        if (!ws.sync?.replay && event !== 'pick') syncReplayConsumers(x);
       }
     },
     onPaperDrag: (x, id, price) => trading.onDrag(x, id, price),
@@ -499,6 +520,16 @@ function setSync(kind, on) {
   ws.sync = { ...ws.sync, [kind]: on };
   saveWorkspace();
   renderLayoutMenu();
+  if (kind === 'replay') {
+    if (on) {
+      const leader = activeView?.replay && !activeView.replay.linked ? activeView : replayLeader();
+      if (leader) syncReplayFollowers(leader);
+    } else {
+      stopReplayFollowers();
+      syncReplayConsumers(activeView);
+    }
+    return;
+  }
   if (!on || !activeView) {
     if (kind === 'crosshair' && !on) for (const v of views) v.showCrosshairAt(null);
     return;
@@ -943,7 +974,7 @@ applyAppearance();
 const layoutMenu = $('#layout-menu');
 function renderLayoutMenu() {
   const sync = ws.sync || DEFAULT_SYNC;
-  const linked = sync.symbol || sync.interval;
+  const linked = sync.symbol || sync.interval || sync.replay;
   $('#layout-btn').innerHTML = `${layoutIcon(ws.layout)}<span>${esc(t('app.hdr.layout'))}</span>${linked ? `<i class="sync-dot" title="${esc(t('app.layout.synced'))}"></i>` : ''}`;
   $('#layout-btn').title = linked ? t('app.hdr.layoutTipSynced') : t('app.hdr.layoutTip');
   const check = (kind, label, hint) => `<label class="menu-check" title="${esc(hint)}">
@@ -957,7 +988,8 @@ function renderLayoutMenu() {
     + `<div class="menu-sep"></div><div class="menu-title">${esc(t('app.layout.sync'))}</div>
     ${check('symbol', t('common.symbol'), t('app.layout.syncSymbolTip'))}
     ${check('interval', t('app.hdr.timeframe'), t('app.layout.syncIntervalTip'))}
-    ${check('crosshair', t('app.layout.crosshair'), t('app.layout.syncCrosshairTip'))}`
+    ${check('crosshair', t('app.layout.crosshair'), t('app.layout.syncCrosshairTip'))}
+    ${check('replay', t('app.hdr.rp'), t('app.hdr.rpTip'))}`
     + (POPOUT ? '' : `<div class="menu-sep"></div><div class="menu-title">${esc(t('tpl.layouts'))}</div>
     <div class="tpl-box">${savedListHtml({
       items: templates.list('layout').map((e) => ({ id: e.id, name: e.name, note: layoutOf(e.data.layout).title })),
@@ -1337,15 +1369,15 @@ $('#st-btn').addEventListener('click', () => { tester.setView(activeView); teste
 
 // Paper trading and bar replay.
 const trading = new TradingPanel({
-  getView: () => activeView,
+  getView: () => replayControlView(),
   getViews: () => views,
   toast,
-  onPick: (full) => activeView?.setSymbol(full),
+  onPick: (full) => replayControlView()?.setSymbol(full),
   evaluate: !POPOUT,
 });
 $('#tr-btn').addEventListener('click', () => trading.toggle());
 $('#rp-btn').addEventListener('click', () => {
-  const v = activeView;
+  const v = replayControlView();
   if (!v) return;
   if (v.replay || v.replayPick) v.stopReplay();
   else if (!v.startReplayPick()) toast(t('app.rp.wait'));
