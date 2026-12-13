@@ -182,6 +182,24 @@ try {
     assert.deepEqual(JSON.parse(readFileSync(path.join(dir, 'jobs.json'), 'utf8')), [], 'cancelled: not resumed either');
   });
 
+  await ok('an already-cancelled chart request starts no history month work', async () => {
+    let calls = 0;
+    const src = {
+      first: async () => FIRST,
+      month: async () => { calls++; return { bars: [], complete: true, bytes: 0 }; },
+    };
+    const { h } = make(src);
+    const controller = new AbortController();
+    controller.abort(new Error('stale chart'));
+
+    const result = await h.window(KEY, {
+      from: T('2026-11-01T00:00:00Z'), count: 100, signal: controller.signal,
+    });
+
+    assert.equal(calls, 0);
+    assert.match(result.error || '', /stale chart/);
+  });
+
   await ok('a stale replay chart request cancels its in-flight history month', async () => {
     let markStarted;
     const started = new Promise((resolve) => { markStarted = resolve; });
