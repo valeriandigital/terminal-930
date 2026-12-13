@@ -972,9 +972,10 @@ async function stableReplayUniverse() {
 }
 
 function scheduleReplayPrefetch(day, mode, resolution) {
-  // A full-market 1m session is intentionally on-demand; prefetching it is too expensive.
-  if (mode === 'intraday' && resolution === '1m') return;
+  // Every settled foreground request invalidates an older speculative timer, even when the new
+  // mode deliberately does no prefetch (1m). Otherwise a stale 5m warmup can start after 5m → 1m.
   const seq = ++replayPrefetchSeq;
+  if (mode === 'intraday' && resolution === '1m') return;
   const timer = setTimeout(async () => {
     if (seq !== replayPrefetchSeq || !history) return;
     try {
