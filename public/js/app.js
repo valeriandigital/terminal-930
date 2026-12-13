@@ -200,21 +200,25 @@ let screener = null;
 let maximized = null;
 
 const REPLAY_DAY = 86400;
-const REPLAY_OPEN = 9.5 * 3600;
-const REPLAY_CLOSE = 16 * 3600;
 const replayPointOf = (v) => {
-  const clock = v?.replay ? v.replayClock() : null;
-  const off = Number.isFinite(clock) && clock > 0 ? tzOffset('America/New_York', clock) : null;
+  if (!v?.replay) return null;
+
+  if (v.tf.daily) {
+    const date = v.replay.date || (v.lastBar ? new Date(v.lastBar.time * 1000).toISOString().slice(0, 10) : null);
+    return date ? { mode: 'eod', date } : null;
+  }
+
+  const at = Number(v.replay.clock);
+  const off = Number.isFinite(at) && at > 0 ? tzOffset('America/New_York', at) : null;
   if (!Number.isFinite(off)) return null;
-  const local = clock + off;
+  const local = at + off;
   const day = Math.floor(local / REPLAY_DAY) * REPLAY_DAY;
-  const sec = local - day;
-  const date = new Date(day * 1000).toISOString().slice(0, 10);
-  if (sec <= REPLAY_OPEN) return { at: Math.floor(clock), key: `${date}:pre` };
-  const capped = Math.min(sec, REPLAY_CLOSE);
-  const step = sec < REPLAY_OPEN + 5 * 60 ? 60 : 5 * 60;
-  const at = day + Math.floor(capped / step) * step - off;
-  return { at: Math.floor(at), key: `${date}:${Math.floor(at)}` };
+  return {
+    mode: 'intraday',
+    date: new Date(day * 1000).toISOString().slice(0, 10),
+    at: Math.floor(at),
+    sec: local - day,
+  };
 };
 let crosshairOwner = null;
 const allowNotice = createNoticeLimiter(); // notify() toasts, per script

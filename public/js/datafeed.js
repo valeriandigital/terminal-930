@@ -674,9 +674,10 @@ function yahooInitialRefresh(key, fresh) {
 }
 
 class YahooFeed {
-  constructor(ticker, tf) {
+  constructor(ticker, tf, { replay = null } = {}) {
     this.ticker = ticker;
     this.tf = tf;
+    this.replay = replay;
     // Daily and longer bars are always the regular session (that's what the exchange reports).
     this.ext = !tf.daily && extendedHours.on;
     this.night = this.ext && overnightHours.on; // 24/5: asked for; kept only if the server has the overnight bars
@@ -705,10 +706,27 @@ class YahooFeed {
     // wouldn't connect to it: show those trades as the price line instead.
     if (!this.server) this.ext = this.night = false;
 
-    let res;
     this.cachedInitial = false;
     this.initialCacheKey = null;
-    if (this.server) {
+    let res;
+    const history = this.server && !this.tf.daily && await historyReady();
+
+    if (history && Number.isFinite(this.replay?.clock)) {
+      // Replay goes straight to the historical window it needs. Do not fetch today's intraday
+      // chart first and do not start the normal "latest months" prefetch.
+      this.history = true;
+      this.canLoadMore = true;
+      const r = await yahooOlder(`YAHOO:${this.ticker}`, this.tf.id, null, {
+        prepost: this.ext,
+        overnight: this.night,
+        utcFrom: this.replay.clock - 300 * this.tf.sec,
+        count: 5000,
+        forward: true,
+      });
+      this.pendingAsk = r.ask;
+      this.alpacaHint = r.hint === 'alpaca';
+      res = { bars: r.bars || [], meta: r.meta || {}, more: r.more ?? false };
+    } else if (this.server) {
       this.initialCacheKey = yahooInitialKey(this);
       const initial = await yahooInitialLoad(this.initialCacheKey, () => getJson(this.url(false)));
       res = initial.data;
@@ -726,11 +744,12 @@ class YahooFeed {
     }
     this.tzOffset = res.meta?.tzOffset || 0;
     this.sessionOpen = Number.isFinite(res.meta?.sessionOpen) ? res.meta.sessionOpen : null;
-    // Intraday charts can go further back with downloaded history (kept Yahoo bars, or Alpaca's).
-    if (this.server && !this.tf.daily && await historyReady()) {
+
+    // Live intraday charts quietly warm recent history. Replay already loaded its exact old window above.
+    if (history) {
       this.history = true;
       this.canLoadMore = true;
-      prefetchHistory(`YAHOO:${this.ticker}`, this.tf.id, this.ext, this.night);
+      if (!this.replay) prefetchHistory(`YAHOO:${this.ticker}`, this.tf.id, this.ext, this.night);
     }
     return res;
   }
@@ -941,17 +960,20 @@ class MultiFeed {
   close() { this.inner.close(); }
 }
 
-export function createFeed(symbol, tf) {
+export function createFeed(symbol, tf, opts = {}) {
   const base = multiBase(tf);
-  if (base) return new MultiFeed(createFeed(symbol, base), tf);
+  if (base) return new MultiFeed(createFeed(symbol, base, opts), tf);
   // A formula of several days is the daily formula grouped, so every leg shares one grid.
-  if (isFormula(symbol)) return new FormulaFeed(symbol, tf, { createFeed, legName: displayTicker });
+  if (isFormula(symbol)) return new FormulaFeed(symbol, tf, {
+    createFeed: (leg, legTf) => createFeed(leg, legTf, opts),
+    legName: displayTicker,
+  });
   const { source, ticker } = parseSymbol(symbol);
   if (source === 'BINANCE' || source === 'BINANCEF') return new BinanceFeed(source, ticker, tf);
   if (source === 'COINBASE') return new CoinbaseFeed(ticker, tf);
   if (isExchangeSource(source)) return new ExchangeFeed(source, ticker, tf);
   if (source === 'CRYPTOCAP') return new CryptocapFeed(ticker, tf);
-  return new YahooFeed(ticker, tf);
+  return new YahooFeed(ticker, tf, opts);
 }
 
 // ---------------------------------------------------------------------------

@@ -16,7 +16,7 @@ import { cleanSpikes, fixFxDailyCloses, fixFxIntradayBars, isStaleHistory, splic
 import { technicals, buildRow, insights } from './lib/screener.mjs';
 import { buildReplayScreener } from './lib/screener-replay.mjs';
 import { ReplayScreenerData, replayPoint } from './lib/screener-replay-data.mjs';
-import { AdrStore, adrFromRatios } from './lib/adr.mjs';
+import { AdrStore, adr, adrFromRatios } from './lib/adr.mjs';
 import { parseFeed, buildNameIndex, buildStories, rankStories, CRYPTO } from './lib/news.mjs';
 import { parseFomc, shapeEcon, shapeEarning, shapeEarnings } from './lib/calendar.mjs';
 import { MARKETS, MARKET_ORDER, FX_FALLBACK, usCountries, quoteCapUsd, shapeIntlEarnings, shapeListings, mergeMarkets } from './lib/markets.mjs';
@@ -369,14 +369,17 @@ async function freshenTail(symbol, cfg, json, out, prepost) {
 let history = null;
 // Crypto market cap and dominance (lib/cryptocap.mjs), kept next to the history when there is a data folder.
 let cryptocap = new CryptocapStore();
-const yahooInfo = new Map(); // symbol -> { tz, off, sessionOpen, type, currency } from its last chart
+const yahooInfo = new Map(); // symbol -> exchange/time-zone metadata from its last Yahoo chart
 const recorded = new Map(); // series -> when a live answer was last kept
 
 /** Keeps a Yahoo chart answer's bars (not the one still forming), in UTC, in the history store. */
 function noteYahoo(symbol, cfg, prepost, out, live) {
   const h = out.history;
   if (!h) return;
-  yahooInfo.set(symbol, { tz: h.tz, off: h.off, sessionOpen: out.meta.sessionOpen, type: h.type, currency: h.currency });
+  yahooInfo.set(symbol, {
+    tz: h.tz, off: h.off, sessionOpen: out.meta.sessionOpen, type: h.type, currency: h.currency,
+    meta: { ...out.meta },
+  });
   if (yahooInfo.size > 5000) yahooInfo.clear();
   if (!history || cfg.daily || !h.base.length) return;
   const key = { provider: 'yahoo', symbol, interval: cfg.interval + (prepost ? '+ext' : '') };
@@ -422,7 +425,7 @@ function alpacaKeyFor(symbol, info) {
  * Older bars for a Yahoo chart, ready to show (exchange time, grouped like its first load): from the
  * user's Alpaca key for US stocks, else what earlier charts kept. before/from: chart time.
  */
-async function yahooOlder({ symbol, tf, prepost, overnight = false, before, count, from, force, forward = false }) {
+async function yahooOlder({ symbol, tf, prepost, overnight = false, before, count, from, utcFrom = null, force, forward = false }) {
   const t = parseTf(tf);
   const cfg = t && yahooPlan(t);
   if (!cfg || cfg.daily) return { bars: [], done: true, ask: null };
@@ -433,8 +436,10 @@ async function yahooOlder({ symbol, tf, prepost, overnight = false, before, coun
   // Stored history's time is UTC, including caches created before utcTime existed.
   const toChart = (b) => ({ ...b, utcTime: b.time, time: b.time + offsetAt(info.tz, b.time, info.off) });
   const utcAt = chartBucketUtc(info.tz, info.off);
-  const opts = { before: toUtc(before), from: from != null ? toUtc(from) : null, force };
-  // forward: bars from `from` on (a replay far back plays through these), else the ones before `before`.
+  const fromUtc = Number.isFinite(utcFrom) ? utcFrom : from != null ? toUtc(from) : null;
+  const chartFrom = Number.isFinite(utcFrom) ? utcFrom + offsetAt(info.tz, utcFrom, info.off) : from;
+  const opts = { before: toUtc(before), from: fromUtc, force };
+  // forward: bars from the requested instant on (a replay far back plays through these), else the ones before `before`.
   const get = (key, n) => (forward ? history.window(key, { from: opts.from, count: n, force }) : history.older(key, { ...opts, count: n }));
   let bars, r, alpError = null;
   let alp = alpacaKeyFor(symbol, info);
@@ -464,14 +469,15 @@ async function yahooOlder({ symbol, tf, prepost, overnight = false, before, coun
   // A US stock or ETF read from what Yahoo keeps because no Alpaca key is set: a free key would give
   // it 1-minute history back to 2016 (the page says so where the history runs out).
   const hint = !alp && !history.settings.alpaca && info.currency === 'USD' && /EQUITY|ETF/.test(info.type || '') && alpacaSymbol(symbol) ? 'alpaca' : null;
+  const meta = { ...(info.meta || {}), overnight: !!(prepost && overnight && alp) };
   if (forward) {
-    bars = bars.filter((b) => b.time >= from).slice(0, count);
+    bars = bars.filter((b) => chartFrom == null || b.time >= chartFrom).slice(0, count);
     if (r.more && t.sec > 60 && bars.length > 1) bars.pop(); // the last group may be cut: it comes whole with the next window
-    return { bars, more: r.more, ask: r.ask, source: alp ? 'alpaca' : 'yahoo', hint, ...(r.error && { error: r.error, errorCode: r.errorCode }) };
+    return { bars, more: r.more, ask: r.ask, source: alp ? 'alpaca' : 'yahoo', hint, meta, ...(r.error && { error: r.error, errorCode: r.errorCode }) };
   }
   bars = bars.filter((b) => b.time < before);
   if (from == null && bars.length > count) bars = bars.slice(bars.length - count);
-  return { bars, done: r.done, ask: r.ask, source: alp ? 'alpaca' : 'yahoo', hint, ...(r.error && { error: r.error, errorCode: r.errorCode }) };
+  return { bars, done: r.done, ask: r.ask, source: alp ? 'alpaca' : 'yahoo', hint, meta, ...(r.error && { error: r.error, errorCode: r.errorCode }) };
 }
 
 /** A crypto chart's series: Binance or Binance Futures, at the chart's base interval if it's under an hour (else null). */
@@ -579,9 +585,10 @@ async function handleHistory(url, req, res) {
     const forward = p.get('forward') === '1';
     const before = forward ? (num(p.get('before')) ?? Date.now() / 1000 + 86400) : num(p.get('before'));
     if (!Number.isFinite(before)) return sendPrivate(res, 400, { error: 'before required' });
-    if (forward && !Number.isFinite(num(p.get('from')))) return sendPrivate(res, 400, { error: 'from required' });
     const count = Math.min(Math.max(num(p.get('count')) || 1500, 1), 50000);
     const from = num(p.get('from'));
+    const utcFrom = num(p.get('utcFrom'));
+    if (forward && !Number.isFinite(from) && !Number.isFinite(utcFrom)) return sendPrivate(res, 400, { error: 'from required' });
     if (route === 'bars') { // crypto: the chart's base-interval bars in UTC; the page groups them
       const key = cryptoKey(p.get('symbol'), p.get('tf'));
       if (!key) return sendPrivate(res, 400, { error: 'No downloaded history for this chart' });
@@ -591,7 +598,10 @@ async function handleHistory(url, req, res) {
     if (route === 'older') { // Yahoo charts: ready to show
       const [src, ticker] = String(p.get('symbol') || '').split(':');
       if (src !== 'YAHOO' || !ticker) return sendPrivate(res, 400, { error: 'symbol required' });
-      return sendPrivate(res, 200, await yahooOlder({ symbol: ticker, tf: p.get('tf') || '1D', prepost: p.get('prepost') === '1', overnight: p.get('overnight') === '1', before, count, from, forward }));
+      return sendPrivate(res, 200, await yahooOlder({
+        symbol: ticker, tf: p.get('tf') || '1D', prepost: p.get('prepost') === '1',
+        overnight: p.get('overnight') === '1', before, count, from, utcFrom, forward,
+      }));
     }
     return sendPrivate(res, 404, { error: 'Not found' });
   } catch (e) {
@@ -883,9 +893,17 @@ async function replayAdrBase(symbol, date) {
   return prior;
 }
 
-async function replayAdr(symbol, date) {
+async function replayAdr(symbol, date, includeCurrent = false) {
+  const cutoff = Date.parse(`${date}T00:00:00Z`) / 1000 + (includeCurrent ? DAY : 0);
+  const cached = replayScreenerData.dailyBefore(symbol, cutoff, 20);
+  const value = adr(cached.map((b) => b.high), cached.map((b) => b.low), 20);
+  if (Number.isFinite(value)) return value;
+
+  const cutoffDate = includeCurrent
+    ? new Date((cutoff) * 1000).toISOString().slice(0, 10)
+    : date;
   await adrStore.read();
-  return adrFromRatios(await replayAdrBase(symbol, date));
+  return adrFromRatios(await replayAdrBase(symbol, cutoffDate));
 }
 
 async function tradingSnapshot(symbol) {
@@ -931,6 +949,9 @@ const REPLAY_SCREENER_CACHE_SIZE = 32;
 const replayScreenerCache = new Map();
 const replayScreenerJobs = new Map();
 const replayScreenerData = new ReplayScreenerData();
+let replayScreenerUniverse = null;
+let replayScreenerUniverseJob = null;
+let replayPrefetchSeq = 0;
 
 function cacheReplayScreener(key, body) {
   if (replayScreenerCache.has(key)) replayScreenerCache.delete(key);
@@ -940,13 +961,44 @@ function cacheReplayScreener(key, body) {
   }
 }
 
-async function screenerReplay(at) {
-  const day = dayInZone(at, 'America/New_York');
-  const point = replayPoint(day, at);
+async function stableReplayUniverse() {
+  if (replayScreenerUniverse) return replayScreenerUniverse;
+  if (!replayScreenerUniverseJob) {
+    replayScreenerUniverseJob = usScreenerUniverse()
+      .then((rows) => { replayScreenerUniverse = rows; return rows; })
+      .finally(() => { replayScreenerUniverseJob = null; });
+  }
+  return replayScreenerUniverseJob;
+}
+
+function scheduleReplayPrefetch(day, mode, resolution) {
+  const seq = ++replayPrefetchSeq;
+  const timer = setTimeout(async () => {
+    if (seq !== replayPrefetchSeq || !history) return;
+    try {
+      await history.ready;
+      if (seq !== replayPrefetchSeq) return;
+      const keys = history.settings.alpaca;
+      if (!keys) return;
+      const universe = await stableReplayUniverse();
+      if (seq !== replayPrefetchSeq) return;
+      await replayScreenerData.prefetchNext(universe, keys, day, { mode, resolution });
+    } catch { /* speculative work must never affect the active replay */ }
+  }, 800);
+  timer.unref?.();
+}
+
+async function screenerReplay({ mode, date = null, at = null, resolution = '5m' }) {
+  const day = mode === 'eod' ? date : dayInZone(at, 'America/New_York');
+  const point = mode === 'eod'
+    ? { key: `${day}:eod`, at: null, granularity: 'eod' }
+    : replayPoint(day, at, resolution);
+
   const hit = replayScreenerCache.get(point.key);
   if (hit) {
     replayScreenerCache.delete(point.key);
     replayScreenerCache.set(point.key, hit);
+    scheduleReplayPrefetch(day, mode, resolution);
     return hit;
   }
   if (replayScreenerJobs.has(point.key)) return replayScreenerJobs.get(point.key);
@@ -957,9 +1009,9 @@ async function screenerReplay(at) {
     const keys = history.settings.alpaca;
     if (!keys) throw Object.assign(new Error('Alpaca key is required for screener replay'), { status: 409 });
 
-    const universe = await usScreenerUniverse();
-    const data = await replayScreenerData.load(universe, keys, day, point.at);
-    const built = buildReplayScreener(universe, data.dailyBars, point.at, {
+    const universe = await stableReplayUniverse();
+    const data = await replayScreenerData.load(universe, keys, day, { mode, at, resolution });
+    const built = buildReplayScreener(universe, data.dailyBars, data.point.at ?? data.before, {
       before: data.before,
       intraday: data.intraday,
     });
@@ -968,10 +1020,11 @@ async function screenerReplay(at) {
       market: 'us',
       replay: true,
       source: 'alpaca',
-      snapshotAt: point.at,
+      snapshotAt: data.point.at,
       snapshotDate: day,
       completedDate: built.snapshotDate,
-      granularity: point.granularity,
+      granularity: data.point.granularity,
+      resolution: mode === 'intraday' ? resolution : null,
       fx: null,
       capCur: 'USD',
       limited: false,
@@ -981,8 +1034,7 @@ async function screenerReplay(at) {
       rows: built.rows,
     }));
     cacheReplayScreener(point.key, body);
-    const timer = setTimeout(() => replayScreenerData.prefetchNext(universe, keys, day).catch(() => {}), 250);
-    timer.unref?.();
+    scheduleReplayPrefetch(day, mode, resolution);
     return body;
   })().finally(() => replayScreenerJobs.delete(point.key));
 
@@ -1598,10 +1650,23 @@ async function handleApi(url, req, res) {
       return sendJson(res, 200, await yahooQuotes(symbols));
     }
     if (url.pathname === '/api/screener/replay') {
-      const raw = p.get('at');
-      const at = Number(raw);
-      if (!raw || !Number.isFinite(at) || at <= 0) return sendJson(res, 400, { error: 'bad replay time' });
-      const body = await screenerReplay(Math.floor(at));
+      const mode = p.get('mode') || 'intraday';
+      let query;
+      if (mode === 'eod') {
+        const date = p.get('date') || '';
+        if (!ISO_DAY.test(date)) return sendJson(res, 400, { error: 'bad replay date' });
+        query = { mode, date };
+      } else if (mode === 'intraday') {
+        const raw = p.get('at');
+        const at = Number(raw);
+        const resolution = p.get('resolution') || '5m';
+        if (!raw || !Number.isFinite(at) || at <= 0) return sendJson(res, 400, { error: 'bad replay time' });
+        if (resolution !== '1m' && resolution !== '5m') return sendJson(res, 400, { error: 'bad replay resolution' });
+        query = { mode, at: Math.floor(at), resolution };
+      } else {
+        return sendJson(res, 400, { error: 'bad replay mode' });
+      }
+      const body = await screenerReplay(query);
       res.writeHead(200, { 'Content-Type': MIME['.json'], 'Content-Encoding': 'gzip', 'Cache-Control': 'no-store', ...CORS });
       return res.end(body);
     }
@@ -1621,7 +1686,7 @@ async function handleApi(url, req, res) {
       const symbol = (p.get('symbol') || '').trim().toUpperCase();
       const date = p.get('date') || '';
       if (!/^[A-Z0-9.\-]{1,12}$/.test(symbol) || !ISO_DAY.test(date)) return sendJson(res, 400, { error: 'bad ADR request' });
-      return sendJson(res, 200, { adr: await replayAdr(symbol, date) });
+      return sendJson(res, 200, { adr: await replayAdr(symbol, date, p.get('include') === '1') });
     }
     if (url.pathname === '/api/trading/earnings') {
       const symbol = (p.get('symbol') || '').trim().toUpperCase();
@@ -1742,6 +1807,9 @@ export function startServer({ port = PORT, host = HOST, dataDir = null } = {}) {
   replayScreenerCache.clear();
   replayScreenerJobs.clear();
   replayScreenerData.reset();
+  replayScreenerUniverse = null;
+  replayScreenerUniverseJob = null;
+  replayPrefetchSeq++;
   if (dataDir && !cryptocap.file) cryptocap = new CryptocapStore({ dir: dataDir });
   if (dataDir && !history) history = new History({ dir: dataDir, sources: { yahoo: { first: async () => null, month: null } } });
   return new Promise((resolve, reject) => {

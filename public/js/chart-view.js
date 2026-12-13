@@ -31,6 +31,7 @@ import { savedListHtml, bindSavedList, openPopover, closePopover, popoverOpen } 
 import { askConfirm } from './confirm-dialog.js';
 import { startDownload, whenDownloaded, formatBytes } from './history.js';
 import { chosenZone, clockSeconds, chartSeconds, crosshairText, tickText } from './time-display.js';
+import { chartToUtc } from './tz.js';
 import { settings as appSettings } from './env.js';
 import { tradingSettings as customTradingSettings } from './custom/trading-settings.js';
 import { SessionOpenLines } from './custom/session-open-lines.js';
@@ -579,6 +580,31 @@ export class ChartView {
 
   /** Converts a chart time to real UTC seconds (charts show exchange or local time). */
   utcAt(time) { return time - (this.meta.tzOffset || 0); }
+
+  /** UTC start of a bar. Historical feeds carry it explicitly; the time-zone conversion is the fallback. */
+  barUtc(bar) {
+    if (!bar) return null;
+    if (Number.isFinite(bar.utcTime)) return bar.utcTime;
+    return chartToUtc(this.meta?.exchangeTz, bar.time, this.meta?.tzOffset || 0);
+  }
+
+  /** Replay's real end instant for a bar, without applying today's offset to a historical session. */
+  replayBarEnd(bar) {
+    if (!bar) return null;
+    if (this.tf.id === '1D' && Number.isFinite(this.meta?.regularSessionClose)) {
+      return chartToUtc(
+        this.meta?.exchangeTz,
+        bar.time + this.meta.regularSessionClose,
+        this.meta?.tzOffset || 0,
+      );
+    }
+    const start = this.barUtc(bar);
+    return Number.isFinite(start) ? start + this.tf.sec : null;
+  }
+
+  replayDateOf(bar) {
+    return bar?.time != null ? new Date(bar.time * 1000).toISOString().slice(0, 10) : null;
+  }
 
   /** Default only until the user drags the replay bar; afterwards the saved position wins. */
   defaultReplayBarPosition(bar) {
@@ -2020,14 +2046,14 @@ export class ChartView {
     this.hooks.onChange?.(this);
 
     const tf = this.tf;
-    const f = createFeed(this.state.symbol, tf);
+    const f = createFeed(this.state.symbol, tf, { replay: this.replay ? { clock: this.replay.clock } : null });
     try {
       const res = await f.loadInitial();
       if (gen !== this.loadGen) { f.close(); return; }
-      if (!res.bars?.length) throw new Error(t('chart.err.noData'));
+      if (!res.bars?.length && !this.replay) throw new Error(t('chart.err.noData'));
       this.meta = { tzOffset: 0, ...res.meta };
-      let bars = res.bars;
-      let windowMore = null;
+      let bars = res.bars || [];
+      let windowMore = res.more ?? null;
 
       // A normal timeframe switch can jump straight to a small historical window before anything
       // is drawn. Replay has its own path below and never enters this branch.
@@ -2046,25 +2072,26 @@ export class ChartView {
         }
       }
 
-      if (this.replay && f.loadWindow && bars[0].time - (this.meta.tzOffset || 0) > this.replay.clock) {
-        // Replaying far back (another timeframe): a window of downloaded history around that moment.
-        const w = await f.loadWindow(this.replay.clock + (this.meta.tzOffset || 0) - 300 * tf.sec).catch(() => null);
+      const replayChartTime = this.replay
+        ? chartSeconds(this.meta, this.replay.clock, this.tzZone, false)
+        : null;
+      if (this.replay && bars.length && f.loadWindow && this.replayBarEnd(bars[0]) > this.replay.clock) {
+        // Replaying far back: load only the window around the replay clock, not the months up to today.
+        const w = await f.loadWindow(replayChartTime - 300 * tf.sec).catch(() => null);
         if (gen !== this.loadGen) { f.close(); return; }
         if (w?.bars.length) { bars = w.bars; windowMore = w.more; }
       }
-      if (this.replay && windowMore == null) {
-        // Replaying: fetch older candles until the replay's date is covered (a lower timeframe
-        // starts with less history), then continue at that moment.
-        const tz = this.meta.tzOffset || 0;
-        for (let k = 0; k < 25 && f.canLoadMore && bars[0].time - tz + tf.sec > this.replay.clock; k++) {
-          const older = await f.loadOlder(bars[0].time, { from: this.replay.clock + tz - 300 * tf.sec }).catch(() => []);
+      if (this.replay && bars.length && windowMore == null) {
+        // Lower timeframes can start with less history. Extend only toward the replay clock.
+        for (let k = 0; k < 25 && f.canLoadMore && this.replayBarEnd(bars[0]) > this.replay.clock; k++) {
+          const older = await f.loadOlder(bars[0].time, { from: replayChartTime - 300 * tf.sec }).catch(() => []);
           if (gen !== this.loadGen) { f.close(); return; }
           if (!older.length) break;
           bars = older.concat(bars);
         }
       }
       const replayAsk = this.replay && replayClock != null && f.pendingAsk
-        && bars[0].time - (this.meta.tzOffset || 0) + tf.sec > replayClock ? f.pendingAsk : null;
+        && (!bars.length || this.replayBarEnd(bars[0]) > replayClock) ? f.pendingAsk : null;
       this.bars = bars;
       if (this.replay) { this.resumeReplayOn(bars); if (this.replay) this.replay.more = !!windowMore; }
       this.feed = f;
@@ -2084,12 +2111,16 @@ export class ChartView {
       this.setExtended(null); // a new symbol starts without an extended-hours price
       for (const e of this.compareEntries.values()) this.loadCompare(e);
       this.hooks.onChange?.(this);
-      f.subscribe({
-        bars: (b) => { if (this.feed === f && !this.timeframeWindow) this.applyBars(b); },
-        tick: (t) => { if (this.feed === f && !this.timeframeWindow) this.applyTick(t); },
-        status: (s) => { if (this.feed === f) this.setStatus(s); },
-        extended: (x) => { if (this.feed === f && !this.timeframeWindow) this.setExtended(x); },
-      });
+      if (!this.replay) {
+        f.subscribe({
+          bars: (b) => { if (this.feed === f && !this.timeframeWindow) this.applyBars(b); },
+          tick: (t) => { if (this.feed === f && !this.timeframeWindow) this.applyTick(t); },
+          status: (s) => { if (this.feed === f) this.setStatus(s); },
+          extended: (x) => { if (this.feed === f && !this.timeframeWindow) this.setExtended(x); },
+        });
+      } else {
+        this.setStatus('replay');
+      }
       if (replayAsk) {
         this.askHistory(replayAsk, {
           resume: () => {
@@ -2486,8 +2517,10 @@ export class ChartView {
   }
 
   // --- bar replay ---------------------------------------------------------------
-  /** UTC time at which the replay's current candle closes (the replay's "now"). */
-  replayClock() { return this.utcAt(this.lastBar.time) + this.tf.sec; }
+  /** UTC time at which the replay's current candle ends (the replay's immutable "now"). */
+  replayClock() {
+    return this.replayBarEnd(this.lastBar) ?? this.replay?.clock ?? 0;
+  }
 
   /** Shows every loaded candle and lets the user click where the replay should start. */
   startReplayPick() {
@@ -2633,7 +2666,7 @@ export class ChartView {
     this.replayPick = false;
     this.q('.rp-banner').hidden = true;
     this.q('.rp-pick').hidden = true;
-    this.replay = { all, idx: i, playing: false, speed, timer: null, clock: 0 };
+    this.replay = { all, idx: i, playing: false, speed, timer: null, clock: 0, date: null, noData: false };
     this.setExtended(null);
     this.bars = all.slice(0, i + 1);
     const range = this.chart.timeScale().getVisibleLogicalRange();
@@ -2641,6 +2674,7 @@ export class ChartView {
     this.renderAll(false, true);
     this.chart.timeScale().setVisibleLogicalRange({ from: i - width * 0.8, to: i + width * 0.2 });
     this.replay.clock = this.replayClock();
+    this.replay.date = this.replayDateOf(all[i]);
     this.tradingHud.onReplayStart();
     this.q('.replay-bar').hidden = false;
     this.q('[data-rp="speed"]').value = String(speed);
@@ -2652,7 +2686,7 @@ export class ChartView {
   /** Shows the next candle. Returns false at the end of the data. */
   replayStep() {
     const r = this.replay;
-    if (!r || this.replayPick || !this.feed) return false;
+    if (!r || r.noData || this.replayPick || !this.feed) return false;
     if (r.more && r.all.length - r.idx < 500) this.topUpReplay();
     if (r.idx >= r.all.length - 1) {
       if (r.more) return true; // the next window is on its way: wait for it
@@ -2665,6 +2699,7 @@ export class ChartView {
     this.bars.push(bar);
     this.markDirty(this.bars.length - 1);
     r.clock = this.replayClock();
+    r.date = this.replayDateOf(bar);
     this.syncReplayBar();
     this.hooks.onReplay?.(this, 'bar', bar);
     return true;
@@ -2706,13 +2741,15 @@ export class ChartView {
     play.innerHTML = r.playing ? ICON_PAUSE : ICON_PLAY;
     play.classList.toggle('on', r.playing);
     const t = this.lastBar?.time;
-    const shown = t != null ? clockSeconds(this.meta, t, this.tzZone, this.tf.daily) : null;
+    const shown = !r.noData && t != null ? clockSeconds(this.meta, t, this.tzZone, this.tf.daily) : null;
     const d = shown != null ? new Date(shown * 1000) : null;
     const pad = (x) => String(x).padStart(2, '0');
-    bar.querySelector('.rp-time').textContent = d
-      ? `${d.getUTCFullYear()}-${pad(d.getUTCMonth() + 1)}-${pad(d.getUTCDate())}${this.tf.daily ? '' : ` ${pad(d.getUTCHours())}:${pad(d.getUTCMinutes())}`}`
-      : '';
-    bar.querySelector('[data-rp="step"]').disabled = r.idx >= r.all.length - 1 && !r.more;
+    bar.querySelector('.rp-time').textContent = r.noData
+      ? (r.date || '')
+      : d
+        ? `${d.getUTCFullYear()}-${pad(d.getUTCMonth() + 1)}-${pad(d.getUTCDate())}${this.tf.daily ? '' : ` ${pad(d.getUTCHours())}:${pad(d.getUTCMinutes())}`}`
+        : '';
+    bar.querySelector('[data-rp="step"]').disabled = r.noData || (r.idx >= r.all.length - 1 && !r.more);
     this.placeReplayBar();
   }
 
@@ -2733,22 +2770,33 @@ export class ChartView {
     this.hooks.onReplay?.(this, 'stop', notice);
   }
 
-  /** New data while replaying (another symbol or timeframe): continue at the same moment. */
+  /** New data while replaying (another symbol or timeframe): keep the same replay clock. */
   resumeReplayOn(bars) {
-    const clock = this.replay.clock;
-    const tz = this.meta.tzOffset || 0;
+    const r = this.replay;
+    const clock = r.clock;
+    const date = r.date;
     let i = bars.length - 1;
-    while (i >= 0 && bars[i].time - tz + this.tf.sec > clock + 1) i--;
-    if (i < 0) {
-      this.hooks.onReplay?.(this, 'notice', t('chart.replay.tooFarBack'));
-      i = 0;
-    }
+    while (i >= 0 && this.replayBarEnd(bars[i]) > clock + 1) i--;
+
     this.pauseReplay();
-    this.replay.all = bars;
-    this.replay.idx = i;
-    this.bars = bars.slice(0, i + 1);
+    r.all = bars;
+    r.clock = clock;
+    r.date = date;
+    r.noData = i < 0;
+    r.idx = i;
+    this.bars = i < 0 ? [] : bars.slice(0, i + 1);
     this.q('.replay-bar').hidden = false;
-    queueMicrotask(() => { if (this.replay) { this.replay.clock = this.replayClock(); this.syncReplayBar(); this.setStatus('replay'); this.hooks.onReplay?.(this, 'resume'); } });
+
+    if (i < 0) this.hooks.onReplay?.(this, 'notice', t('chart.replay.tooFarBack'));
+
+    queueMicrotask(() => {
+      if (this.replay !== r) return;
+      r.clock = clock;
+      r.date = date;
+      this.syncReplayBar();
+      this.setStatus('replay');
+      this.hooks.onReplay?.(this, 'resume');
+    });
   }
 
   // --- paper trading: lines, markers and the quick-trade buttons -------------------

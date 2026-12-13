@@ -1084,6 +1084,7 @@ body.popout .hide-popout { display: none; }
 /* Screener panel */
 .screener { height: 430px; }
 .sc-sub { font-size: 12px; margin-left: 8px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.sc-replay-resolution { width: 58px; height: 26px; margin-left: 6px; font-size: 12px; flex: none; }
 .sc-body { flex: 1; min-height: 0; display: flex; flex-direction: column; overflow: hidden; }
 .sc-insights { display: flex; flex-wrap: wrap; align-items: center; gap: 2px 14px; padding: 4px 12px; border-bottom: 1px solid var(--border); font-size: 12px; flex: none; }
 .sc-breadth { display: flex; align-items: center; gap: 6px; font-weight: 600; }

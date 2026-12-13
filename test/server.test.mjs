@@ -69,15 +69,36 @@ await test('unknown files are 404', async () => {
   assert.equal((await get('/nope.js')).status, 404);
 });
 
-await test('screener replay validates its clock before touching history', async () => {
+await test('screener replay validates mode, date, clock and resolution before touching history', async () => {
+  let bad = await get('/api/screener/replay?mode=nope');
+  assert.equal(bad.status, 400);
+  assert.equal((await bad.json()).error, 'bad replay mode');
+
+  for (const date of ['', '2026-99-99']) {
+    bad = await get(`/api/screener/replay?mode=eod&date=${date}`);
+    assert.equal(bad.status, 400, date);
+    assert.equal((await bad.json()).error, 'bad replay date');
+  }
+
   for (const at of ['', 'nope', '-1']) {
-    const bad = await get(`/api/screener/replay?at=${at}`);
+    bad = await get(`/api/screener/replay?mode=intraday&at=${at}&resolution=5m`);
     assert.equal(bad.status, 400, at);
     assert.equal((await bad.json()).error, 'bad replay time');
   }
-  const noHistory = await get('/api/screener/replay?at=1767355200');
-  assert.equal(noHistory.status, 409);
-  assert.match((await noHistory.json()).error, /history/i);
+
+  bad = await get('/api/screener/replay?mode=intraday&at=1767355200&resolution=15m');
+  assert.equal(bad.status, 400);
+  assert.equal((await bad.json()).error, 'bad replay resolution');
+
+  for (const path of [
+    '/api/screener/replay?mode=eod&date=2026-01-02',
+    '/api/screener/replay?mode=intraday&at=1767355200&resolution=5m',
+    '/api/screener/replay?mode=intraday&at=1767355200&resolution=1m',
+  ]) {
+    const noHistory = await get(path);
+    assert.equal(noHistory.status, 409, path);
+    assert.match((await noHistory.json()).error, /history/i);
+  }
 });
 
 

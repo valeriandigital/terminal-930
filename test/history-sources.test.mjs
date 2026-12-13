@@ -133,37 +133,91 @@ await ok('Alpaca: bulk bars accept a timeframe, share pagination and append page
   await assert.rejects(alpacaMultiBars(['AAPL'], '1Day', '2024-01-01', '2024-01-31', { keyId: 'k', secret: 'bad' }, { fetchFn: fakeFetch(() => ({ status: 403 })) }), (e) => e.code === 'alpaca-auth');
 });
 
-await ok('replay screener uses 1-minute buckets for the first five minutes, then 5-minute buckets', () => {
-  const p1 = replayPoint('2024-01-03', T('2024-01-03T14:33:00Z')); // 09:33 ET
-  const p2 = replayPoint('2024-01-03', T('2024-01-03T14:37:00Z')); // 09:37 ET
-  assert.equal(p1.granularity, '1m');
-  assert.equal(p1.at, T('2024-01-03T14:33:00Z'));
-  assert.equal(p2.granularity, '5m');
-  assert.equal(p2.at, T('2024-01-03T14:35:00Z'));
+await ok('replay screener resolution is explicit: 5m waits for 09:35, 1m updates at 09:31', () => {
+  const pre = replayPoint('2024-01-03', T('2024-01-03T14:34:00Z'), '5m');
+  const five = replayPoint('2024-01-03', T('2024-01-03T14:37:00Z'), '5m');
+  const one = replayPoint('2024-01-03', T('2024-01-03T14:31:00Z'), '1m');
+  assert.equal(pre.granularity, 'eod');
+  assert.equal(pre.at, null);
+  assert.equal(five.granularity, '5m');
+  assert.equal(five.at, T('2024-01-03T14:35:00Z'));
+  assert.equal(one.granularity, '1m');
+  assert.equal(one.at, T('2024-01-03T14:31:00Z'));
 });
 
-await ok('replay screener data reuses one day and a prefetched next session', async () => {
+await ok('replay screener fetches only the selected intraday resolution and reuses it inside the day', async () => {
   const asked = [];
-  const loadBars = async (symbols, timeframe) => {
-    asked.push({ symbols: [...symbols], timeframe });
+  const loadBars = async (symbols, timeframe, start) => {
+    asked.push({ symbols: [...symbols], timeframe, start });
     const out = new Map();
-    for (const s of symbols) {
-      const t = timeframe === '1Day' ? T('2024-01-02T05:00:00Z') : T('2024-01-03T14:30:00Z');
-      out.set(s, [{ time: t, open: 10, high: 12, low: 9, close: 11, volume: 100 }]);
+    const t = timeframe === '1Day'
+      ? T(start.slice(0, 10) + 'T05:00:00Z')
+      : T(start);
+    for (const symbol of symbols) {
+      out.set(symbol, [{ time: t, open: 10, high: 12, low: 9, close: 11, volume: 100 }]);
     }
     return out;
   };
-  const cache = new ReplayScreenerData({ loadBars, batchSize: 200, concurrency: 1, cacheDays: 3 });
+  const cache = new ReplayScreenerData({ loadBars, batchSize: 200, concurrency: 1 });
   const universe = [{ s: 'AAPL' }];
   const keys = { keyId: 'k', secret: 's' };
-  await cache.load(universe, keys, '2024-01-03', T('2024-01-03T15:00:00Z'));
+
+  await cache.load(universe, keys, '2024-01-03', {
+    mode: 'intraday', at: T('2024-01-03T15:00:00Z'), resolution: '5m',
+  });
+  assert.deepEqual([...new Set(asked.map((x) => x.timeframe))].sort(), ['1Day', '5Min']);
+
   const first = asked.length;
-  await cache.load(universe, keys, '2024-01-03', T('2024-01-03T16:00:00Z'));
-  assert.equal(asked.length, first, 'same replay day comes entirely from cache');
-  await cache.prefetchNext(universe, keys, '2024-01-03');
-  const afterPrefetch = asked.length;
-  await cache.load(universe, keys, '2024-01-04', T('2024-01-04T15:00:00Z'));
-  assert.equal(asked.length, afterPrefetch, 'prefetched next day opens without another market-data request');
+  await cache.load(universe, keys, '2024-01-03', {
+    mode: 'intraday', at: T('2024-01-03T16:00:00Z'), resolution: '5m',
+  });
+  assert.equal(asked.length, first, 'same date + resolution is entirely cached');
+
+  await cache.load(universe, keys, '2024-01-03', {
+    mode: 'intraday', at: T('2024-01-03T16:00:00Z'), resolution: '1m',
+  });
+  assert.equal(asked.filter((x) => x.timeframe === '1Min').length, 1, '1m is fetched only when selected');
+});
+
+await ok('EOD replay never fetches intraday data, including its next-day prefetch', async () => {
+  const asked = [];
+  const loadBars = async (symbols, timeframe) => {
+    asked.push(timeframe);
+    const out = new Map();
+    for (const symbol of symbols) out.set(symbol, []);
+    return out;
+  };
+  const cache = new ReplayScreenerData({ loadBars, batchSize: 200, concurrency: 1 });
+  const universe = [{ s: 'AAPL' }];
+  const keys = { keyId: 'k', secret: 's' };
+
+  const eod = await cache.load(universe, keys, '2024-01-03', { mode: 'eod' });
+  await cache.prefetchNext(universe, keys, '2024-01-03', { mode: 'eod', resolution: '5m' });
+  assert.equal(eod.before, T('2024-01-04T00:00:00Z'), 'the selected daily candle is included');
+  assert.ok(asked.length >= 1);
+  assert.ok(asked.every((x) => x === '1Day'), asked.join(','));
+});
+
+await ok('a distant replay jump replaces the daily window instead of downloading all years between', async () => {
+  const asked = [];
+  const loadBars = async (symbols, timeframe, start, end) => {
+    asked.push({ timeframe, start, end });
+    const out = new Map();
+    for (const symbol of symbols) out.set(symbol, []);
+    return out;
+  };
+  const cache = new ReplayScreenerData({ loadBars, batchSize: 200, concurrency: 1 });
+  const universe = [{ s: 'AAPL' }];
+  const keys = { keyId: 'k', secret: 's' };
+
+  await cache.load(universe, keys, '2020-03-20', { mode: 'eod' });
+  asked.length = 0;
+  await cache.load(universe, keys, '2026-03-20', { mode: 'eod' });
+
+  const daily = asked.filter((x) => x.timeframe === '1Day');
+  assert.equal(daily.length, 1);
+  assert.ok(daily[0].start.startsWith('2025-02-'), daily[0].start);
+  assert.ok(daily[0].end.startsWith('2026-03-21'), daily[0].end);
 });
 
 console.log(`history-sources: ${n} checks passed`);

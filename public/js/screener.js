@@ -96,6 +96,8 @@ export function applyScreen(rows, { idea = 'gainers', cap = 0, vol = 0, adrMin =
 }
 
 const ROWS = 300;
+const REPLAY_OPEN = 9.5 * 3600;
+const REPLAY_CLOSE = 16 * 3600;
 
 export class Screener {
   constructor({ onPick, getActiveSymbol }) {
@@ -103,7 +105,10 @@ export class Screener {
     this.getActiveSymbol = getActiveSymbol;
     this.replayPoint = null;
     this.replayRestore = null;
+    this.replayResolution = store.get('screenerReplayResolution', '5m') === '1m' ? '1m' : '5m';
     this.el = $('#screener');
+    this.resolutionEl = $('#sc-replay-resolution');
+    this.resolutionEl.value = this.replayResolution;
     this.body = $('#sc-body');
     this.data = null;
     this.loading = false;
@@ -118,6 +123,7 @@ export class Screener {
     this.sort = null; // column clicked by the user (else the idea's own order)
 
     this.el.querySelector('#sc-close').addEventListener('click', () => this.close());
+    this.resolutionEl.addEventListener('change', () => this.setReplayResolution(this.resolutionEl.value));
     this.el.addEventListener('click', (e) => this.onClick(e));
     this.el.addEventListener('change', (e) => this.onChange(e));
     this.el.addEventListener('keydown', (e) => this.onKey(e));
@@ -138,11 +144,16 @@ export class Screener {
     const sub = this.el.querySelector('.sc-sub');
     const m = this.state.market;
     if (!sub) return;
+
+    this.resolutionEl.hidden = !(this.replayPoint?.mode === 'intraday' && m === 'us');
+    this.resolutionEl.value = this.replayResolution;
+
     if (this.replayPoint && m === 'us') {
-      const at = this.data?.snapshotAt ?? this.replayPoint.at;
+      const date = this.data?.snapshotDate || this.replayPoint.date || '';
+      const at = this.data?.snapshotAt;
       const stamp = Number.isFinite(at)
-        ? `${this.data?.snapshotDate || ''} ${instantText(at * 1000, 'America/New_York', locale)}`.trim()
-        : this.data?.snapshotDate;
+        ? `${date} ${instantText(at * 1000, 'America/New_York', locale)}`.trim()
+        : date;
       sub.textContent = stamp ? `${t('app.status.replay')} · ${stamp}` : t('app.status.replay');
       return;
     }
@@ -186,25 +197,37 @@ export class Screener {
 
   toggle() { if (this.isOpen) this.close(); else this.open(); }
 
-  setReplayPoint(point) {
-    const next = point && Number.isFinite(point.at) && point.key ? point : null;
-    if (next?.key === this.replayPoint?.key || (!next && !this.replayPoint)) return;
-    if (next && !this.replayPoint) {
-      this.replayRestore = { market: this.state.market, idea: this.state.idea };
-      if (this.state.market !== 'us') {
-        Object.assign(this.replayRestore, {
-          cap: this.state.cap, vol: this.state.vol, sector: this.state.sector, priceMin: this.state.priceMin,
-        });
-        Object.assign(this.state, { market: 'us', sector: '', priceMin: 0 }, marketDefaults('us'));
-      }
+  replayKey(point = this.replayPoint) {
+    if (!point) return null;
+    if (point.mode === 'eod') return point.date ? `eod:${point.date}` : null;
+    if (point.mode !== 'intraday' || !point.date || !Number.isFinite(point.at) || !Number.isFinite(point.sec)) return null;
+
+    const step = this.replayResolution === '1m' ? 60 : 5 * 60;
+    const capped = Math.min(point.sec, REPLAY_CLOSE);
+    const bucket = Math.floor(capped / step) * step;
+    return bucket <= REPLAY_OPEN ? `pre:${point.date}` : `${this.replayResolution}:${point.date}:${bucket}`;
+  }
+
+  replayRequest(point = this.replayPoint) {
+    const key = this.replayKey(point);
+    if (!key) return null;
+    if (point.mode === 'eod') {
+      return { key, path: `api/screener/replay?mode=eod&date=${encodeURIComponent(point.date)}` };
     }
-    this.replayPoint = next;
-    if (next && this.state.idea === 'earnings') this.state.idea = 'gainers';
-    if (!next && this.replayRestore) {
-      Object.assign(this.state, this.replayRestore);
-      this.replayRestore = null;
-      this.save();
-    }
+    return {
+      key,
+      path: `api/screener/replay?mode=intraday&at=${encodeURIComponent(point.at)}&resolution=${this.replayResolution}`,
+    };
+  }
+
+  setReplayResolution(value) {
+    const next = value === '1m' ? '1m' : '5m';
+    if (next === this.replayResolution) return;
+    this.replayResolution = next;
+    store.set('screenerReplayResolution', next);
+    this.resolutionEl.value = next;
+    if (this.replayPoint?.mode !== 'intraday') return;
+
     this.data = null;
     this.selected = -1;
     this.limit = ROWS;
@@ -215,19 +238,59 @@ export class Screener {
     }
   }
 
+  setReplayPoint(point) {
+    const next = point?.mode === 'eod' && point.date
+      ? point
+      : point?.mode === 'intraday' && point.date && Number.isFinite(point.at) && Number.isFinite(point.sec)
+        ? point : null;
+    const oldKey = this.replayKey(this.replayPoint);
+
+    if (next && !this.replayPoint) {
+      this.replayRestore = { market: this.state.market, idea: this.state.idea };
+      if (this.state.market !== 'us') {
+        Object.assign(this.replayRestore, {
+          cap: this.state.cap, vol: this.state.vol, sector: this.state.sector, priceMin: this.state.priceMin,
+        });
+        Object.assign(this.state, { market: 'us', sector: '', priceMin: 0 }, marketDefaults('us'));
+      }
+    }
+
+    this.replayPoint = next;
+    if (next && this.state.idea === 'earnings') this.state.idea = 'gainers';
+    if (!next && this.replayRestore) {
+      Object.assign(this.state, this.replayRestore);
+      this.replayRestore = null;
+      this.save();
+    }
+
+    const newKey = this.replayKey(next);
+    this.renderSub();
+    if (oldKey === newKey) return;
+
+    this.data = null;
+    this.selected = -1;
+    this.limit = ROWS;
+    if (this.isOpen) {
+      this.showScanning();
+      this.load();
+    }
+  }
+
   async load() {
     clearTimeout(this.timer);
     if (this.loading) return;
     this.loading = true;
+
     const market = this.state.market;
-    const replayPoint = market === 'us' ? this.replayPoint : null;
-    const sourceKey = replayPoint ? `replay:${replayPoint.key}` : `live:${market}`;
-    const currentKey = () => this.state.market === 'us' && this.replayPoint
-      ? `replay:${this.replayPoint.key}` : `live:${this.state.market}`;
+    const request = market === 'us' ? this.replayRequest() : null;
+    const sourceKey = request ? `replay:${request.key}` : `live:${market}`;
+    const currentKey = () => {
+      const cur = this.state.market === 'us' ? this.replayRequest() : null;
+      return cur ? `replay:${cur.key}` : `live:${this.state.market}`;
+    };
+
     try {
-      const path = replayPoint
-        ? `api/screener/replay?at=${encodeURIComponent(replayPoint.at)}`
-        : `api/screener?market=${encodeURIComponent(market)}`;
+      const path = request?.path || `api/screener?market=${encodeURIComponent(market)}`;
       const r = await fetch(apiUrl(path));
       const j = await r.json();
       if (sourceKey === currentKey()) {
@@ -243,13 +306,14 @@ export class Screener {
     } finally {
       this.loading = false;
     }
+
     if (!this.isOpen) return;
     if (sourceKey !== currentKey()) {
       this.load();
       return;
     }
-    if (replayPoint) return;
-    // Poll faster while background market metrics are still warming.
+    if (request) return;
+
     const busy = this.data && (this.data.tech.done < this.data.tech.total || this.data.adrBusy);
     this.timer = setTimeout(() => this.load(), busy ? 15000 : 60000);
   }
@@ -386,7 +450,7 @@ export class Screener {
     const scroll = oldWrap?.scrollTop || 0;
     const focused = !!oldWrap && document.activeElement === oldWrap;
     const updated = d.replay
-      ? `${t('app.status.replay')} · ${d.snapshotDate || '—'} ${Number.isFinite(d.snapshotAt) ? instantText(d.snapshotAt * 1000, 'America/New_York', locale) : ''}`.trim()
+      ? `${t('app.status.replay')} · ${d.snapshotDate || '—'}${Number.isFinite(d.snapshotAt) ? ` · ${instantText(d.snapshotAt * 1000, 'America/New_York', locale)}` : ''}`
       : instantText(d.updated, appZone(), locale, true);
     const progress = !d.replay && d.tech.done < d.tech.total
       ? [t('sc.calcTrends', { done: d.tech.done.toLocaleString(locale), total: d.tech.total.toLocaleString(locale) })] : [];

@@ -335,7 +335,8 @@ export class TradingHud {
     const date = this.replayAdrDay();
     if (!date) return;
     const symbol = this.view.ticker;
-    const key = `${symbol}|${date}`;
+    const includeCurrent = this.view.tf.id === '1D';
+    const key = `${symbol}|${date}|${includeCurrent ? 1 : 0}`;
     if (key === this.replayAdrKey || key === this.replayAdrPending) return;
 
     if (this.replayAdrDate !== date) {
@@ -346,6 +347,7 @@ export class TradingHud {
     const gen = this.gen;
     try {
       const q = new URLSearchParams({ symbol, date });
+      if (includeCurrent) q.set('include', '1');
       const r = await fetch(apiUrl(`api/trading/adr?${q}`));
       const data = await r.json();
       if (!r.ok) throw new Error(data.error || `HTTP ${r.status}`);
