@@ -657,6 +657,7 @@ async function handleHistory(url, req, res) {
     }
     return sendPrivate(res, 404, { error: 'Not found' });
   } catch (e) {
+    if (res.destroyed) return;
     return sendPrivate(res, e.status || 502, { error: e.message || String(e), code: e.code || null });
   }
 }
