@@ -325,56 +325,27 @@ export class TradingHud {
     this.renderHud();
   }
 
-  replayAdrInput() {
+  replayAdrDay() {
     const last = this.view.lastBar;
-    if (!last) return null;
-    const day = barDay(last);
-    const date = isoDay(day);
-
-    if (this.view.tf.daily) return { date, high: last.high, low: last.low };
-
-    const open = this.view.meta?.regularSessionOpen;
-    const close = this.view.meta?.regularSessionClose;
-    const dayStart = day * DAY;
-    let high = -Infinity, low = Infinity;
-    for (let i = this.view.bars.length - 1; i >= 0; i--) {
-      const bar = this.view.bars[i];
-      if (barDay(bar) !== day) break;
-      if (Number.isFinite(open) && Number.isFinite(close)) {
-        const sec = bar.time - dayStart;
-        const regular = open <= close ? sec >= open && sec < close : sec >= open || sec < close;
-        if (!regular) continue;
-      }
-      high = Math.max(high, bar.high);
-      low = Math.min(low, bar.low);
-    }
-    return {
-      date,
-      high: Number.isFinite(high) ? high : null,
-      low: Number.isFinite(low) ? low : null,
-    };
+    return last ? isoDay(barDay(last)) : null;
   }
 
   async loadReplayAdr() {
     if (!this.view.replay || !tradingSettings.tradingHud || !this.eligible()) return;
-    const input = this.replayAdrInput();
-    if (!input) return;
+    const date = this.replayAdrDay();
+    if (!date) return;
     const symbol = this.view.ticker;
-    const key = `${symbol}|${input.date}|${input.high ?? ''}|${input.low ?? ''}`;
+    const key = `${symbol}|${date}`;
     if (key === this.replayAdrKey || key === this.replayAdrPending) return;
 
-    if (this.replayAdrDate !== input.date) {
+    if (this.replayAdrDate !== date) {
       this.replayAdr = null;
-      this.replayAdrDate = input.date;
+      this.replayAdrDate = date;
     }
     this.replayAdrPending = key;
     const gen = this.gen;
     try {
-      const q = new URLSearchParams({ symbol, date: input.date });
-      if (Number.isFinite(input.high) && Number.isFinite(input.low) && input.low > 0) {
-        q.set('high', String(input.high));
-        q.set('low', String(input.low));
-      }
+      const q = new URLSearchParams({ symbol, date });
       const r = await fetch(apiUrl(`api/trading/adr?${q}`));
       const data = await r.json();
       if (!r.ok) throw new Error(data.error || `HTTP ${r.status}`);

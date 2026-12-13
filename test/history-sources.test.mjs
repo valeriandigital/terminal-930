@@ -3,7 +3,8 @@
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
 import zlib from 'node:zlib';
-import { unzipFirst, parseBinanceCsv, binanceArchiveUrl, binanceMonth, inUsSession, nyOffset, alpacaSymbol, alpacaBars, alpacaDailyBars } from '../lib/history-sources.mjs';
+import { unzipFirst, parseBinanceCsv, binanceArchiveUrl, binanceMonth, inUsSession, nyOffset, alpacaSymbol, alpacaBars, alpacaMultiBars } from '../lib/history-sources.mjs';
+import { ReplayScreenerData, replayPoint } from '../lib/screener-replay-data.mjs';
 
 let n = 0;
 const ok = async (name, fn) => { await fn(); n++; console.log(`  ok ${name}`); };
@@ -112,7 +113,7 @@ await ok('Alpaca: US tickers only, pages followed, the last 15 minutes left out,
   await assert.rejects(alpacaBars('AAPL', T('2024-03-04T00:00:00Z'), T('2024-03-05T00:00:00Z'), { keyId: 'k', secret: 'bad' }, { fetchFn: fakeFetch(() => ({ status: 403 })), now }), (e) => e.code === 'alpaca-auth');
 });
 
-await ok('Alpaca: bulk daily bars share pagination and append pages per symbol', async () => {
+await ok('Alpaca: bulk bars accept a timeframe, share pagination and append pages per symbol', async () => {
   const pages = fakeFetch((u) => {
     const q = new URL(u).searchParams;
     assert.equal(q.get('symbols'), 'AAPL,MSFT');
@@ -125,11 +126,44 @@ await ok('Alpaca: bulk daily bars share pagination and append pages per symbol',
     }, next_page_token: null } };
     return { body: { bars: { AAPL: [{ t: '2024-01-02T05:00:00Z', o: 10, h: 12, l: 9, c: 11, v: 100 }] }, next_page_token: 'p2' } };
   });
-  const bars = await alpacaDailyBars(['AAPL', 'MSFT'], '2024-01-01', '2024-01-31', { keyId: 'k', secret: 's' }, { fetchFn: pages });
+  const bars = await alpacaMultiBars(['AAPL', 'MSFT'], '1Day', '2024-01-01', '2024-01-31', { keyId: 'k', secret: 's' }, { fetchFn: pages });
   assert.deepEqual(bars.get('AAPL').map((b) => b.close), [11, 12]);
   assert.equal(bars.get('MSFT')[0].close, 21);
   assert.equal(pages.asked.length, 2);
-  await assert.rejects(alpacaDailyBars(['AAPL'], '2024-01-01', '2024-01-31', { keyId: 'k', secret: 'bad' }, { fetchFn: fakeFetch(() => ({ status: 403 })) }), (e) => e.code === 'alpaca-auth');
+  await assert.rejects(alpacaMultiBars(['AAPL'], '1Day', '2024-01-01', '2024-01-31', { keyId: 'k', secret: 'bad' }, { fetchFn: fakeFetch(() => ({ status: 403 })) }), (e) => e.code === 'alpaca-auth');
+});
+
+await ok('replay screener uses 1-minute buckets for the first five minutes, then 5-minute buckets', () => {
+  const p1 = replayPoint('2024-01-03', T('2024-01-03T14:33:00Z')); // 09:33 ET
+  const p2 = replayPoint('2024-01-03', T('2024-01-03T14:37:00Z')); // 09:37 ET
+  assert.equal(p1.granularity, '1m');
+  assert.equal(p1.at, T('2024-01-03T14:33:00Z'));
+  assert.equal(p2.granularity, '5m');
+  assert.equal(p2.at, T('2024-01-03T14:35:00Z'));
+});
+
+await ok('replay screener data reuses one day and a prefetched next session', async () => {
+  const asked = [];
+  const loadBars = async (symbols, timeframe) => {
+    asked.push({ symbols: [...symbols], timeframe });
+    const out = new Map();
+    for (const s of symbols) {
+      const t = timeframe === '1Day' ? T('2024-01-02T05:00:00Z') : T('2024-01-03T14:30:00Z');
+      out.set(s, [{ time: t, open: 10, high: 12, low: 9, close: 11, volume: 100 }]);
+    }
+    return out;
+  };
+  const cache = new ReplayScreenerData({ loadBars, batchSize: 200, concurrency: 1, cacheDays: 3 });
+  const universe = [{ s: 'AAPL' }];
+  const keys = { keyId: 'k', secret: 's' };
+  await cache.load(universe, keys, '2024-01-03', T('2024-01-03T15:00:00Z'));
+  const first = asked.length;
+  await cache.load(universe, keys, '2024-01-03', T('2024-01-03T16:00:00Z'));
+  assert.equal(asked.length, first, 'same replay day comes entirely from cache');
+  await cache.prefetchNext(universe, keys, '2024-01-03');
+  const afterPrefetch = asked.length;
+  await cache.load(universe, keys, '2024-01-04', T('2024-01-04T15:00:00Z'));
+  assert.equal(asked.length, afterPrefetch, 'prefetched next day opens without another market-data request');
 });
 
 console.log(`history-sources: ${n} checks passed`);

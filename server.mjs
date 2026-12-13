@@ -15,6 +15,7 @@ import { fetchUsList } from './lib/market-lists.mjs';
 import { cleanSpikes, fixFxDailyCloses, fixFxIntradayBars, isStaleHistory, spliceFreshTail } from './lib/clean-bars.mjs';
 import { technicals, buildRow, insights } from './lib/screener.mjs';
 import { buildReplayScreener } from './lib/screener-replay.mjs';
+import { ReplayScreenerData, replayPoint } from './lib/screener-replay-data.mjs';
 import { AdrStore, adrFromRatios } from './lib/adr.mjs';
 import { parseFeed, buildNameIndex, buildStories, rankStories, CRYPTO } from './lib/news.mjs';
 import { parseFomc, shapeEcon, shapeEarning, shapeEarnings } from './lib/calendar.mjs';
@@ -29,7 +30,7 @@ import { offsetAt } from './lib/tz.mjs';
 import { History, ALPACA_NIGHT } from './lib/history.mjs';
 import { CryptocapStore } from './lib/cryptocap.mjs';
 import { monthOf } from './lib/history-store.mjs';
-import { alpacaSymbol, alpacaBars, alpacaDailyBars, inUsSession, isUsOvernight, isBinanceProvider, withOvernightBars } from './lib/history-sources.mjs';
+import { alpacaSymbol, alpacaBars, inUsSession, isUsOvernight, isBinanceProvider, withOvernightBars } from './lib/history-sources.mjs';
 import os from 'node:os';
 
 // The app's version (package.json), reported by /api/health for the desktop app's update notice.
@@ -882,10 +883,9 @@ async function replayAdrBase(symbol, date) {
   return prior;
 }
 
-async function replayAdr(symbol, date, high, low) {
+async function replayAdr(symbol, date) {
   await adrStore.read();
-  const current = Number.isFinite(high) && Number.isFinite(low) && low > 0 ? { date, ratio: high / low } : null;
-  return adrFromRatios(await replayAdrBase(symbol, date), current);
+  return adrFromRatios(await replayAdrBase(symbol, date));
 }
 
 async function tradingSnapshot(symbol) {
@@ -927,17 +927,10 @@ async function tradingSnapshot(symbol) {
 /** The screener's markets: 'us' (Nasdaq's full list), or a stock market of the heatmap (its largest companies). */
 const isScreenerMarket = (m) => m === 'us' || (Object.hasOwn(HEATMAP_MARKETS, m) && m !== 'crypto');
 
-const REPLAY_SCREENER_CACHE_SIZE = 5;
-const REPLAY_SCREENER_LOOKBACK_DAYS = 400;
-const REPLAY_SCREENER_BATCH_SIZE = 200;
+const REPLAY_SCREENER_CACHE_SIZE = 32;
 const replayScreenerCache = new Map();
 const replayScreenerJobs = new Map();
-
-function replayCutoff(day) {
-  const t = Date.parse(`${day}T00:00:00Z`);
-  if (!Number.isFinite(t) || new Date(t).toISOString().slice(0, 10) !== day) return null;
-  return t / 1000;
-}
+const replayScreenerData = new ReplayScreenerData();
 
 function cacheReplayScreener(key, body) {
   if (replayScreenerCache.has(key)) replayScreenerCache.delete(key);
@@ -947,21 +940,16 @@ function cacheReplayScreener(key, body) {
   }
 }
 
-/**
- * EOD market snapshot for the last completed session before the replay cutoff.
- * It deliberately uses no live Yahoo quote fields, current market cap or current earnings data.
- */
-async function screenerReplay(before) {
-  const cutoff = replayCutoff(before);
-  if (cutoff == null) throw Object.assign(new Error('Bad replay date'), { status: 400 });
-
-  const hit = replayScreenerCache.get(before);
+async function screenerReplay(at) {
+  const day = dayInZone(at, 'America/New_York');
+  const point = replayPoint(day, at);
+  const hit = replayScreenerCache.get(point.key);
   if (hit) {
-    replayScreenerCache.delete(before);
-    replayScreenerCache.set(before, hit);
+    replayScreenerCache.delete(point.key);
+    replayScreenerCache.set(point.key, hit);
     return hit;
   }
-  if (replayScreenerJobs.has(before)) return replayScreenerJobs.get(before);
+  if (replayScreenerJobs.has(point.key)) return replayScreenerJobs.get(point.key);
 
   const job = (async () => {
     if (!history) throw Object.assign(new Error('Downloaded history is required for screener replay'), { status: 409 });
@@ -970,26 +958,20 @@ async function screenerReplay(before) {
     if (!keys) throw Object.assign(new Error('Alpaca key is required for screener replay'), { status: 409 });
 
     const universe = await usScreenerUniverse();
-    const pairs = universe
-      .map((base) => ({ base, alpaca: alpacaSymbol(base.s) }))
-      .filter((x) => x.alpaca);
-    const barsBySymbol = new Map();
-    const start = new Date((cutoff - REPLAY_SCREENER_LOOKBACK_DAYS * DAY) * 1000).toISOString();
-    const end = new Date((cutoff - 1) * 1000).toISOString();
-
-    await mapLimit(chunks(pairs, REPLAY_SCREENER_BATCH_SIZE), 2, async (batch) => {
-      const bars = await alpacaDailyBars(batch.map((x) => x.alpaca), start, end, keys);
-      for (const x of batch) barsBySymbol.set(x.base.s, bars.get(x.alpaca) || []);
+    const data = await replayScreenerData.load(universe, keys, day, point.at);
+    const built = buildReplayScreener(universe, data.dailyBars, point.at, {
+      before: data.before,
+      intraday: data.intraday,
     });
-
-    const built = buildReplayScreener(universe, barsBySymbol, cutoff - 1);
     const body = gzipSync(JSON.stringify({
       updated: Date.now(),
       market: 'us',
       replay: true,
       source: 'alpaca',
-      before,
-      snapshotDate: built.snapshotDate,
+      snapshotAt: point.at,
+      snapshotDate: day,
+      completedDate: built.snapshotDate,
+      granularity: point.granularity,
       fx: null,
       capCur: 'USD',
       limited: false,
@@ -998,11 +980,13 @@ async function screenerReplay(before) {
       insights: built.insights,
       rows: built.rows,
     }));
-    cacheReplayScreener(before, body);
+    cacheReplayScreener(point.key, body);
+    const timer = setTimeout(() => replayScreenerData.prefetchNext(universe, keys, day).catch(() => {}), 250);
+    timer.unref?.();
     return body;
-  })().finally(() => replayScreenerJobs.delete(before));
+  })().finally(() => replayScreenerJobs.delete(point.key));
 
-  replayScreenerJobs.set(before, job);
+  replayScreenerJobs.set(point.key, job);
   return job;
 }
 
@@ -1614,9 +1598,10 @@ async function handleApi(url, req, res) {
       return sendJson(res, 200, await yahooQuotes(symbols));
     }
     if (url.pathname === '/api/screener/replay') {
-      const before = p.get('before') || '';
-      if (!ISO_DAY.test(before)) return sendJson(res, 400, { error: 'bad replay date' });
-      const body = await screenerReplay(before);
+      const raw = p.get('at');
+      const at = Number(raw);
+      if (!raw || !Number.isFinite(at) || at <= 0) return sendJson(res, 400, { error: 'bad replay time' });
+      const body = await screenerReplay(Math.floor(at));
       res.writeHead(200, { 'Content-Type': MIME['.json'], 'Content-Encoding': 'gzip', 'Cache-Control': 'no-store', ...CORS });
       return res.end(body);
     }
@@ -1635,9 +1620,8 @@ async function handleApi(url, req, res) {
     if (url.pathname === '/api/trading/adr') {
       const symbol = (p.get('symbol') || '').trim().toUpperCase();
       const date = p.get('date') || '';
-      const high = Number(p.get('high')), low = Number(p.get('low'));
       if (!/^[A-Z0-9.\-]{1,12}$/.test(symbol) || !ISO_DAY.test(date)) return sendJson(res, 400, { error: 'bad ADR request' });
-      return sendJson(res, 200, { adr: await replayAdr(symbol, date, high, low) });
+      return sendJson(res, 200, { adr: await replayAdr(symbol, date) });
     }
     if (url.pathname === '/api/trading/earnings') {
       const symbol = (p.get('symbol') || '').trim().toUpperCase();
@@ -1757,6 +1741,7 @@ export function startServer({ port = PORT, host = HOST, dataDir = null } = {}) {
   replayAdrCache.clear();
   replayScreenerCache.clear();
   replayScreenerJobs.clear();
+  replayScreenerData.reset();
   if (dataDir && !cryptocap.file) cryptocap = new CryptocapStore({ dir: dataDir });
   if (dataDir && !history) history = new History({ dir: dataDir, sources: { yahoo: { first: async () => null, month: null } } });
   return new Promise((resolve, reject) => {

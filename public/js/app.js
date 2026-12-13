@@ -199,10 +199,22 @@ let activeView = null;
 let screener = null;
 let maximized = null;
 
-const replayDateOf = (v) => {
+const REPLAY_DAY = 86400;
+const REPLAY_OPEN = 9.5 * 3600;
+const REPLAY_CLOSE = 16 * 3600;
+const replayPointOf = (v) => {
   const clock = v?.replay ? v.replayClock() : null;
   const off = Number.isFinite(clock) && clock > 0 ? tzOffset('America/New_York', clock) : null;
-  return Number.isFinite(off) ? new Date((clock + off) * 1000).toISOString().slice(0, 10) : null;
+  if (!Number.isFinite(off)) return null;
+  const local = clock + off;
+  const day = Math.floor(local / REPLAY_DAY) * REPLAY_DAY;
+  const sec = local - day;
+  const date = new Date(day * 1000).toISOString().slice(0, 10);
+  if (sec <= REPLAY_OPEN) return { at: Math.floor(clock), key: `${date}:pre` };
+  const capped = Math.min(sec, REPLAY_CLOSE);
+  const step = sec < REPLAY_OPEN + 5 * 60 ? 60 : 5 * 60;
+  const at = day + Math.floor(capped / step) * step - off;
+  return { at: Math.floor(at), key: `${date}:${Math.floor(at)}` };
 };
 let crosshairOwner = null;
 const allowNotice = createNoticeLimiter(); // notify() toasts, per script
@@ -237,7 +249,7 @@ function createView(state) {
       trading.onReplay(x, event, payload);
       if (x === activeView) {
         syncHeader(); syncStatus(); syncTitle();
-        if (event !== 'pick') screener?.setReplayDate(replayDateOf(x));
+        if (event !== 'pick') screener?.setReplayPoint(replayPointOf(x));
       }
     },
     onPaperDrag: (x, id, price) => trading.onDrag(x, id, price),
@@ -402,7 +414,7 @@ function setActive(v, force = false) {
   newsPanel.syncSymbol();
   optionsPanel.syncSymbol();
   trading.onViewChange(v);
-  screener?.setReplayDate(replayDateOf(v));
+  screener?.setReplayPoint(replayPointOf(v));
   saveWorkspace();
 }
 
@@ -1326,7 +1338,7 @@ screener = new Screener({
   onPick: (full) => activeView?.setSymbol(full),
   getActiveSymbol: () => activeView?.state.symbol.replace(/^YAHOO:/, ''),
 });
-screener.setReplayDate(replayDateOf(activeView));
+screener.setReplayPoint(replayPointOf(activeView));
 $('#sc-btn').addEventListener('click', () => screener.toggle());
 
 // Stock heatmap: tiles open on the active chart.

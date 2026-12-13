@@ -255,5 +255,36 @@ test('replay screener order follows historical liquidity, not current market cap
   assert.ok(built.rows.every((r) => r.m == null));
 });
 
+test('replay intraday state changes price and volume but keeps ADR on completed sessions', () => {
+  const bars = Array.from({ length: 260 }, (_, i) => ({
+    time: Date.UTC(2024, 0, 1 + i) / 1000,
+    open: 100 + i * 0.1,
+    high: (100 + i * 0.1) * 1.03,
+    low: (100 + i * 0.1) / 1.03,
+    close: 100 + i * 0.1,
+    volume: 1e6,
+  }));
+  const before = bars.at(-1).time + 86400;
+  const eod = historicalScreenerRow(base, bars, NOW, { before });
+  const live = historicalScreenerRow(base, bars, NOW, {
+    before,
+    intraday: { open: 140, high: 145, low: 139, close: 144, volume: 2e6 },
+  });
+  assert.equal(live.p, 144);
+  assert.equal(live.v, 2e6);
+  assert.notEqual(live.c, eod.c);
+  assert.equal(live.adr, eod.adr);
+});
+
+test('replay daily cutoff ignores cached future sessions', () => {
+  const bars = [
+    { time: Date.parse('2024-01-02T05:00:00Z') / 1000, open: 10, high: 12, low: 9, close: 11, volume: 100 },
+    { time: Date.parse('2024-01-03T05:00:00Z') / 1000, open: 11, high: 13, low: 10, close: 12, volume: 100 },
+    { time: Date.parse('2024-01-04T05:00:00Z') / 1000, open: 99, high: 100, low: 98, close: 100, volume: 100 },
+  ];
+  const r = historicalScreenerRow(base, bars, NOW, { before: Date.parse('2024-01-04T00:00:00Z') / 1000 });
+  assert.equal(r.p, 12);
+});
+
 console.log(failed ? `\n${failed} failed` : '\nall passed');
 process.exitCode = failed ? 1 : 0;

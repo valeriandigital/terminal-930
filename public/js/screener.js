@@ -101,7 +101,7 @@ export class Screener {
   constructor({ onPick, getActiveSymbol }) {
     this.onPick = onPick;
     this.getActiveSymbol = getActiveSymbol;
-    this.replayDate = null;
+    this.replayPoint = null;
     this.replayRestore = null;
     this.el = $('#screener');
     this.body = $('#sc-body');
@@ -138,10 +138,12 @@ export class Screener {
     const sub = this.el.querySelector('.sc-sub');
     const m = this.state.market;
     if (!sub) return;
-    if (this.replayDate && m === 'us') {
-      sub.textContent = this.data?.snapshotDate
-        ? `${t('app.status.replay')} · ${this.data.snapshotDate}`
-        : t('app.status.replay');
+    if (this.replayPoint && m === 'us') {
+      const at = this.data?.snapshotAt ?? this.replayPoint.at;
+      const stamp = Number.isFinite(at)
+        ? `${this.data?.snapshotDate || ''} ${instantText(at * 1000, 'America/New_York', locale)}`.trim()
+        : this.data?.snapshotDate;
+      sub.textContent = stamp ? `${t('app.status.replay')} · ${stamp}` : t('app.status.replay');
       return;
     }
     sub.textContent = m === 'us' ? t('app.sc.sub') : `${marketName(m)} · ${t('sc.subHint')}`;
@@ -184,10 +186,10 @@ export class Screener {
 
   toggle() { if (this.isOpen) this.close(); else this.open(); }
 
-  setReplayDate(date) {
-    const next = /^\d{4}-\d{2}-\d{2}$/.test(date || '') ? date : null;
-    if (next === this.replayDate) return;
-    if (next && !this.replayDate) {
+  setReplayPoint(point) {
+    const next = point && Number.isFinite(point.at) && point.key ? point : null;
+    if (next?.key === this.replayPoint?.key || (!next && !this.replayPoint)) return;
+    if (next && !this.replayPoint) {
       this.replayRestore = { market: this.state.market, idea: this.state.idea };
       if (this.state.market !== 'us') {
         Object.assign(this.replayRestore, {
@@ -196,7 +198,7 @@ export class Screener {
         Object.assign(this.state, { market: 'us', sector: '', priceMin: 0 }, marketDefaults('us'));
       }
     }
-    this.replayDate = next;
+    this.replayPoint = next;
     if (next && this.state.idea === 'earnings') this.state.idea = 'gainers';
     if (!next && this.replayRestore) {
       Object.assign(this.state, this.replayRestore);
@@ -218,13 +220,13 @@ export class Screener {
     if (this.loading) return;
     this.loading = true;
     const market = this.state.market;
-    const replayDate = market === 'us' ? this.replayDate : null;
-    const sourceKey = replayDate ? `replay:${replayDate}` : `live:${market}`;
-    const currentKey = () => this.state.market === 'us' && this.replayDate
-      ? `replay:${this.replayDate}` : `live:${this.state.market}`;
+    const replayPoint = market === 'us' ? this.replayPoint : null;
+    const sourceKey = replayPoint ? `replay:${replayPoint.key}` : `live:${market}`;
+    const currentKey = () => this.state.market === 'us' && this.replayPoint
+      ? `replay:${this.replayPoint.key}` : `live:${this.state.market}`;
     try {
-      const path = replayDate
-        ? `api/screener/replay?before=${encodeURIComponent(replayDate)}`
+      const path = replayPoint
+        ? `api/screener/replay?at=${encodeURIComponent(replayPoint.at)}`
         : `api/screener?market=${encodeURIComponent(market)}`;
       const r = await fetch(apiUrl(path));
       const j = await r.json();
@@ -246,7 +248,7 @@ export class Screener {
       this.load();
       return;
     }
-    if (replayDate) return;
+    if (replayPoint) return;
     // Poll faster while background market metrics are still warming.
     const busy = this.data && (this.data.tech.done < this.data.tech.total || this.data.adrBusy);
     this.timer = setTimeout(() => this.load(), busy ? 15000 : 60000);
@@ -384,7 +386,7 @@ export class Screener {
     const scroll = oldWrap?.scrollTop || 0;
     const focused = !!oldWrap && document.activeElement === oldWrap;
     const updated = d.replay
-      ? `${t('app.status.replay')} · ${d.snapshotDate || '—'}`
+      ? `${t('app.status.replay')} · ${d.snapshotDate || '—'} ${Number.isFinite(d.snapshotAt) ? instantText(d.snapshotAt * 1000, 'America/New_York', locale) : ''}`.trim()
       : instantText(d.updated, appZone(), locale, true);
     const progress = !d.replay && d.tech.done < d.tech.total
       ? [t('sc.calcTrends', { done: d.tech.done.toLocaleString(locale), total: d.tech.total.toLocaleString(locale) })] : [];

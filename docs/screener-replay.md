@@ -8,53 +8,38 @@ Historical screener replay is an additive layer around the existing live screene
 - Live `GET /api/screener` keeps its existing behavior.
 - The UI reuses the existing `Screener` table, filters and row selection.
 - `app.js` is the only bridge between chart replay state and the screener.
-- Historical calculations live in `lib/screener-replay.mjs`.
-- Historical market data reuses the existing Alpaca credentials and request pacing in `lib/history-sources.mjs`.
+- Historical calculations stay pure in `lib/screener-replay.mjs`.
+- Historical market data and cache orchestration live in `lib/screener-replay-data.mjs`.
+- Alpaca requests reuse the existing credentials and global request limiter in `lib/history-sources.mjs`.
 
-## Time semantics
+## Replay clock
 
-The screener follows `ChartView.replayClock()`, the same replay clock Wickline uses when a symbol or timeframe changes. That UTC instant is converted with Wickline's existing time-zone helper to the `America/New_York` trading date before requesting the US historical snapshot.
+The API is `GET /api/screener/replay?at=<UTC seconds>`.
 
-For an intraday replay on day D, the historical screener uses the last fully completed daily session before D. The Alpaca range ends one second before that cutoff, so date parsing cannot accidentally include D's daily bar.
+For the first five regular-session minutes the screener uses completed 1-minute bars. From 09:35 New York time onward it updates on completed 5-minute bars: 09:31, 09:32, 09:33, 09:34, 09:35, then 09:40, 09:45 and so on.
 
-This is intentional. Using the full daily bar for D while replay is still inside D would leak the future high, low, close and volume.
+## No future leak
 
-Therefore, during intraday replay on D, Change, Gap, Volume and other daily-session metrics describe the last completed session. D's own gap, pre-market move and partial session volume are not part of this first EOD replay mode.
+The cache may hold the rest of the historical day and a prefetched next session; calculations may not.
 
-The API is:
+- Daily bars are cut strictly before the replay trading date.
+- Intraday state is selected at or before the replay bucket.
+- ADR20 uses only the last 20 completed daily sessions.
+- Current partial-session high, low or volume never enters ADR20.
 
-`GET /api/screener/replay?before=YYYY-MM-DD`
+## Cache and prefetch
 
-The response includes `snapshotDate`, which is the latest completed market session actually present in the historical data.
+- One rolling daily cache loads the 400-day lookback once and only extends the missing edge when the replay moves.
+- An LRU keeps three intraday sessions. A session contains cumulative 1-minute states for the first five minutes and cumulative 5-minute states for the regular session.
+- After a snapshot is built, the next trading session is prefetched quietly. Weekends are skipped; empty weekdays such as holidays are skipped while looking for the next session.
+- Completed response bodies have a small LRU so moving back to a recently viewed point avoids rebuilding the table.
 
-## Historical fields
+## Replay fields
 
-Calculated from historical daily OHLCV only:
+Historical price, change, volume, relative volume, ADR20, SMA50/SMA200 distance, RSI, 1w/1m/3m returns, highs/lows, gaps and breadth are calculated from historical OHLCV only.
 
-- price and daily change
-- volume and 10-day relative volume
-- ADR20
-- SMA50 / SMA200 distance and trend signals
-- RSI and 1w / 1m / 3m returns
-- 20-day and 52-week high/low signals
-- gaps and market breadth
-
-Not supplied in replay:
-
-- historical market cap
-- historical earnings calendar
-- analyst ratings
-
-The market-cap filter is therefore disabled in replay and the Earnings screen is hidden.
-
-## Data
-
-Replay uses Alpaca's multi-symbol historical daily bars with split adjustment. Requests share the same credentials and 190/minute limiter already used by chart history. Concurrent requests for the same replay date share one job, and completed results are cached in memory for five replay dates.
-
-Split adjustment intentionally matches Wickline's existing Alpaca chart history. Percentage-based metrics remain comparable with the chart, but an absolute historical price filter is therefore applied to split-adjusted prices rather than the raw nominal price that was printed before a later split.
+Historical market cap and analyst ratings are not supplied. The market-cap filter stays disabled in replay.
 
 ## Known limitation
 
-The first version uses the same current top-3000 US stock universe as the live screener. Historical calculations themselves do not use current price, volume or market cap, but the universe has survivorship / present-day selection bias. Symbol names and sector metadata also come from the current Nasdaq list, so historical sector membership is not point-in-time.
-
-That is acceptable for visual setup training, but it is not a point-in-time institutional backtest. A future point-in-time universe can replace the universe provider without changing Market Replay, the screener UI or the historical calculations.
+Replay still uses the current top-3000 US stock universe, so it has survivorship / present-day selection bias. It is suitable for visual setup training, not a point-in-time institutional backtest.
