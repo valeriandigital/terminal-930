@@ -231,10 +231,10 @@ const replayFollowPoint = (v) => {
   return { clock, date };
 };
 
-function syncReplayFollowers(src, resetView = false) {
+function syncReplayFollowers(src, reposition = false) {
   if (!ws.sync?.replay || !src?.replay || src.replay.linked) return;
   const { clock, date } = replayFollowPoint(src);
-  for (const v of views) if (v !== src) v.followReplay(clock, date, resetView);
+  for (const v of views) if (v !== src) v.followReplay(clock, date, reposition);
 }
 
 function stopReplayFollowers() {
