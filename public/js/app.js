@@ -1932,9 +1932,10 @@ document.addEventListener('keydown', (e) => {
   if (act === 'duplicate' && activeView.duplicateSelectedDrawing()) { e.preventDefault(); return; }
   if (act === 'undo' && activeView.undoDrawing()) { e.preventDefault(); return; }
   if (act === 'redo' && activeView.redoDrawing()) { e.preventDefault(); return; }
-  if (activeView.replay && !activeView.replayPick && e.shiftKey && !e.ctrlKey && !e.metaKey && !e.altKey) {
-    if (e.key === 'ArrowRight') { activeView.pauseReplay(); activeView.replayStep(); e.preventDefault(); return; }
-    if (e.key === 'ArrowDown') { activeView.toggleReplayPlay(); e.preventDefault(); return; }
+  const replayView = replayControlView();
+  if (replayView?.replay && !replayView.replayPick && e.shiftKey && !e.ctrlKey && !e.metaKey && !e.altKey) {
+    if (e.key === 'ArrowRight') { replayView.pauseReplay(); replayView.replayStep(); e.preventDefault(); return; }
+    if (e.key === 'ArrowDown') { replayView.toggleReplayPlay(); e.preventDefault(); return; }
   }
   if (e.altKey && e.key === 'Enter') {
     if (views.length > 1) setMaximized(maximized === activeView ? null : activeView);
