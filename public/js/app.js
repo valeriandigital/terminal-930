@@ -989,7 +989,7 @@ function renderLayoutMenu() {
     ${check('symbol', t('common.symbol'), t('app.layout.syncSymbolTip'))}
     ${check('interval', t('app.hdr.timeframe'), t('app.layout.syncIntervalTip'))}
     ${check('crosshair', t('app.layout.crosshair'), t('app.layout.syncCrosshairTip'))}
-    ${check('replay', t('app.hdr.rp'), t('app.hdr.rpTip'))}`
+    ${POPOUT ? '' : check('replay', t('app.hdr.rp'), t('app.hdr.rpTip'))}`
     + (POPOUT ? '' : `<div class="menu-sep"></div><div class="menu-title">${esc(t('tpl.layouts'))}</div>
     <div class="tpl-box">${savedListHtml({
       items: templates.list('layout').map((e) => ({ id: e.id, name: e.name, note: layoutOf(e.data.layout).title })),
