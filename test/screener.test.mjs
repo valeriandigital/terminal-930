@@ -276,6 +276,15 @@ test('replay intraday state changes price and volume but keeps ADR on completed 
   assert.equal(live.adr, eod.adr);
 });
 
+test('historical replay helper stays correct if a caller gives unsorted daily bars', () => {
+  const bars = [
+    { time: Date.parse('2024-01-03T05:00:00Z') / 1000, open: 11, high: 13, low: 10, close: 12, volume: 100 },
+    { time: Date.parse('2024-01-02T05:00:00Z') / 1000, open: 10, high: 12, low: 9, close: 11, volume: 100 },
+  ];
+  const r = historicalScreenerRow(base, bars, NOW);
+  assert.equal(r.p, 12);
+});
+
 test('replay daily cutoff ignores cached future sessions', () => {
   const bars = [
     { time: Date.parse('2024-01-02T05:00:00Z') / 1000, open: 10, high: 12, low: 9, close: 11, volume: 100 },
