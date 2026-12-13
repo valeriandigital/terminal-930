@@ -322,18 +322,24 @@ function newChartState() {
 
 function applyLayout(id) {
   const layout = layoutOf(id);
+  const leader = ws.sync?.replay ? replayLeader() : null;
+  let removedLeader = false;
   ws.layout = layout.id;
   while (ws.charts.length < layout.n) ws.charts.push(newChartState());
   while (views.length > layout.n) {
     const v = views.pop();
+    if (v === leader) removedLeader = true;
     if (v === activeView) activeView = null;
     v.destroy();
   }
+  if (removedLeader) stopReplayFollowers();
+  const linkedLeader = !removedLeader && leader && views.includes(leader) ? leader : null;
   for (let i = views.length; i < layout.n; i++) {
     const v = createView(ws.charts[i]);
     ws.charts[i] = v.state;
     views.push(v);
-    v.load();
+    if (linkedLeader) v.followReplay(linkedLeader.replay.clock, linkedLeader.replay.date);
+    else v.load();
   }
   chartsEl.dataset.layout = layout.id;
   paneSizes = validSizes(layout, savedSizes[layout.id]);
