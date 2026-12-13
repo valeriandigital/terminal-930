@@ -636,6 +636,12 @@ export class TradingPanel {
     this.lastRefresh = performance.now();
     const active = this.view;
     for (const v of this.getViews()) {
+      if (v.replay?.linked) {
+        v.setPaperLines([]);
+        v.setPaperFills([]);
+        v.setQuickTrade(false, null, null);
+        continue;
+      }
       const acct = this.accountFor(v);
       const sym = v.state.symbol;
       const replayModel = v.replay ? this.replayTradeModel(v) : null;
