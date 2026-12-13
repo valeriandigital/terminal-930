@@ -3,7 +3,7 @@
 import assert from 'node:assert/strict';
 import {
   parseTf, tfById, tfIdOf, makeTf, TF_GROUPS, basePlan, yahooPlan, utcBucket, aggregateUtc, aggregateSessions,
-  sessionStart, guessSessionOpen, groupMulti, multiKey, multiEnd, skipsWeekends, replayWindowBars,
+  sessionStart, guessSessionOpen, groupMulti, multiKey, multiEnd, skipsWeekends, replayWindowBars, replayTopUpBars,
 } from '../public/js/timeframes.js';
 import { createFeed } from '../public/js/datafeed.js';
 
@@ -73,6 +73,11 @@ test('replay history window keeps the underlying minute budget stable across int
   assert.equal(replayWindowBars(tfById('15m')), 500);
   assert.equal(replayWindowBars(tfById('30m')), 500);
   assert.equal(replayWindowBars(tfById('1D')), 5000);
+
+  assert.equal(replayTopUpBars(tfById('1m')), 500);
+  assert.equal(replayTopUpBars(tfById('5m')), 100);
+  assert.equal(replayTopUpBars(tfById('15m')), 34);
+  assert.equal(replayTopUpBars(tfById('30m')), 20);
 });
 
 test('labels for the header and the interval box', () => {
