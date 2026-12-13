@@ -224,7 +224,7 @@ const replayPointOf = (v) => {
 };
 
 const replayLeader = () => views.find((v) => v.replay && !v.replay.linked) || null;
-const replayControlView = () => (ws.sync?.replay ? replayLeader() : null) || activeView;
+const replayControlView = () => activeView?.replay?.linked ? (replayLeader() || activeView) : activeView;
 
 function syncReplayFollowers(src) {
   if (!ws.sync?.replay || !src?.replay || src.replay.linked) return;
@@ -236,7 +236,7 @@ function stopReplayFollowers() {
 }
 
 function syncReplayConsumers(v) {
-  const source = ws.sync?.replay ? (replayLeader() || v) : v;
+  const source = v?.replay?.linked ? (replayLeader() || v) : v;
   screener?.setReplayPoint(replayPointOf(source));
 }
 let crosshairOwner = null;
