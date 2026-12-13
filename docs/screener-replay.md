@@ -57,7 +57,7 @@ Replay snapshots already loaded for the exact point are reused without another n
 
 `app.js` derives one market-wide replay point from the active Replay chart and routes it through `syncReplayConsumers()`. Screener is the current historical consumer. Future Replay-aware panels should consume the same point instead of deriving their own clocks or tying themselves to the chart timeframe.
 
-Multi-chart Replay uses that same clock model. One chart is the leader and owns Replay/trading controls; linked charts are read-only followers that keep their own symbol and timeframe, reuse the normal per-chart Replay history loader, and reveal only bars completed by the leader clock. Followers do not create extra Replay trading accounts.
+Multi-chart Replay uses that same clock model. One chart is the leader and owns Replay/trading controls; linked charts are read-only followers that keep their own symbol and timeframe, reuse the normal per-chart Replay history loader, and reveal only bars completed by the leader's visible snapshot clock. A coarse leader therefore cannot expose hidden sub-bar time through a finer follower. Followers do not create extra Replay trading accounts. Adding panes while Replay sync is active links them to the current leader; if a layout change removes the leader, the remaining followers return to live data instead of keeping an orphaned replay.
 
 US Heatmap can eventually reuse the historical Screener rows for the same replay point rather than downloading a second copy of whole-market bars. Historical News/Calendar need an archive-capable data source first; live RSS/calendar responses must not be presented as historical just because Replay is active.
 
