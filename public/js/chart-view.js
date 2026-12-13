@@ -2754,7 +2754,8 @@ export class ChartView {
     if (r.more && r.all.length - i < replayTopUpBars(this.tf)) this.topUpReplay();
     this.setStatus('replay');
     if (redrawn) {
-      this.tradingHud.onReplayStart();
+      if (this.lastBar) this.tradingHud.onReplayStart();
+      else this.tradingHud.clear();
       this.hooks.onUpdate?.(this);
     }
     return true;
