@@ -9,8 +9,9 @@ import { QuoteStream, displayTicker } from './datafeed.js';
 import { $, esc, store, fixed } from './util.js';
 import { t, locale } from './i18n.js';
 
-const COLORS = { long: '#4FA3F7', short: '#EC5246', sl: '#EC5246', tp: '#2EBD85', order: '#B07CFF' };
+const COLORS = { long: '#2EBD85', short: '#EC5246', sl: '#EC5246', tp: '#2EBD85', order: '#B07CFF' };
 const REFRESH_MS = 250;
+const MAX_REPLAY_TARGETS = 3;
 
 const money = (v, sign = false) => {
   if (v == null || !Number.isFinite(v)) return '—';
@@ -18,9 +19,36 @@ const money = (v, sign = false) => {
   return `${v < 0 ? '−' : sign && v > 0 ? '+' : ''}${s}`;
 };
 const pct = (v) => (v == null || !Number.isFinite(v) ? '—' : `${v < 0 ? '−' : v > 0 ? '+' : ''}${fixed(Math.abs(v), 2)}%`);
+const levelPct = (v) => {
+  if (v == null || !Number.isFinite(v)) return '—';
+  const n = Math.abs(v).toLocaleString(locale, { maximumFractionDigits: 1, useGrouping: false });
+  return `${v < 0 ? '−' : v > 0 ? '+' : ''}${n}%`;
+};
 const cls = (v) => (v > 0 ? 'up' : v < 0 ? 'down' : '');
 /** 0.5, 12, 1.23456789: up to 8 decimals, no trailing zeros. */
 export const fmtQty = (q) => (Number.isFinite(q) ? Math.abs(q).toLocaleString(locale, { maximumFractionDigits: 8, useGrouping: false }) : '—');
+
+/** Position size whose loss at stop is at most equity × riskPct, also capped by buying power. */
+function riskPositionSize({ equity, riskPct, entry, stop, buyingPower = Infinity, wholeShares = false }) {
+  if (![equity, riskPct, entry, stop].every(Number.isFinite) || equity <= 0 || riskPct <= 0 || entry <= 0 || stop <= 0 || stop >= entry) return 0;
+  const byRisk = (equity * (riskPct / 100)) / (entry - stop);
+  const byPower = Number.isFinite(buyingPower) ? Math.max(0, buyingPower) / entry : Infinity;
+  const qty = Math.max(0, Math.min(byRisk, byPower));
+  if (wholeShares) return Math.floor(qty + 1e-9);
+  return qty > 0 ? Number(qty.toPrecision(8)) : 0;
+}
+
+function partialPositionQty(qty, pct, wholeShares) {
+  const abs = Math.abs(qty);
+  if (!(abs > 0) || !(pct > 0)) return 0;
+  const part = pct >= 100 ? abs : abs * (pct / 100);
+  if (wholeShares) return Math.round(part);
+  return part > 0 ? Number(part.toPrecision(8)) : 0;
+}
+
+const wholeUnits = (view) => /^(EQUITY|ETF)$/i.test(String(view?.meta?.type || ''));
+const initialPositionQty = (p) => Math.abs(p?.initialQty || p?.qty || 0);
+
 /** A price with sensible decimals for its size. */
 export const fmtPrice = (p) => {
   if (p == null || !Number.isFinite(p)) return '—';
@@ -38,22 +66,28 @@ const WHY = { 'Stop loss': t('trade.why.sl'), 'Take profit': t('trade.why.tp'), 
 /** A text's key by side and order type: sideType('trade.line.', 'buy', 'stop') → 'trade.line.buyStop'. */
 const sideType = (base, side, type) => `${base}${side === 'buy' ? 'buy' : 'sell'}${type === 'stop' ? 'Stop' : type === 'market' ? 'Market' : 'Limit'}`;
 
-/** Chart lines for one symbol of an account: the position, its stop loss and take profit, and orders. */
+/** Chart lines are a pure projection of PaperAccount state, so timeframe changes cannot own them. */
 export function paperLines(acct, symbol) {
   const lines = [];
   const p = acct.positions[symbol];
   if (p) {
     const long = p.qty > 0;
-    const at = (price) => (price - p.avg) * p.qty;
+    const fromEntry = (price) => ((price - p.avg) / p.avg) * 100 * (long ? 1 : -1);
     lines.push({ id: `pos:${symbol}`, price: p.avg, color: long ? COLORS.long : COLORS.short, style: 'solid', drag: false,
       title: t(long ? 'trade.line.long' : 'trade.line.short', { qty: fmtQty(p.qty), pnl: money(acct.unrealized(symbol), true) }) });
-    if (p.sl != null) lines.push({ id: `sl:${symbol}`, price: p.sl, color: COLORS.sl, style: 'dashed', drag: true, title: t('trade.line.sl', { pnl: money(at(p.sl), true) }) });
-    if (p.tp != null) lines.push({ id: `tp:${symbol}`, price: p.tp, color: COLORS.tp, style: 'dashed', drag: true, title: t('trade.line.tp', { pnl: money(at(p.tp), true) }) });
+    if (p.sl != null) lines.push({ id: `sl:${symbol}`, price: p.sl, color: COLORS.sl, style: 'large-dashed', drag: true,
+      title: t('trade.line.sl', { pct: levelPct(fromEntry(p.sl)) }) });
+    if (p.tp != null) lines.push({ id: `tp:${symbol}`, price: p.tp, color: COLORS.tp, style: 'large-dashed', drag: true,
+      title: t('trade.line.tp', { pct: levelPct(fromEntry(p.tp)) }) });
   }
   for (const o of acct.orders) {
     if (o.symbol !== symbol) continue;
-    lines.push({ id: `ord:${o.id}`, price: o.price, color: COLORS.order, style: 'dashed', drag: true,
-      title: t(sideType('trade.line.', o.side, o.type), { qty: fmtQty(o.qty) }) });
+    const partialTp = o.reduceOnly && o.meta?.kind === 'replay-tp';
+    const targetPct = partialTp && p ? ((o.price - p.avg) / p.avg) * 100 * (p.qty > 0 ? 1 : -1) : null;
+    lines.push({ id: `ord:${o.id}`, price: o.price, color: partialTp ? COLORS.tp : COLORS.order, style: partialTp ? 'large-dashed' : 'dashed', drag: true,
+      title: partialTp
+        ? t('trade.line.partialTp', { pct: levelPct(targetPct) })
+        : t(sideType('trade.line.', o.side, o.type), { qty: fmtQty(o.qty) }) });
   }
   return lines;
 }
@@ -73,6 +107,10 @@ export class TradingPanel {
     const saved = store.get('paperTicket', {});
     this.ticket = { side: 'buy', type: 'market', qty: 1, price: '', sl: '', tp: '', useSl: false, useTp: false, ...saved };
     this.qtys = store.get('paperQty', {}); // symbol -> the last quantity traded (1 BTC and 1 share are very different)
+    const savedRisk = Number(store.get('paperRiskPct', 0.5));
+    const savedSl = Number(store.get('paperSlPct', 1));
+    this.quickRiskPct = savedRisk > 0 && savedRisk <= 100 ? savedRisk : 0.5;
+    this.quickSlPct = savedSl > 0 && savedSl < 100 ? savedSl : 1
     this.tab = 'positions';
     this.resetArmed = 0;
     this.lastRefresh = 0;
@@ -146,8 +184,15 @@ export class TradingPanel {
   get view() { return this.getView(); }
   get account() { return this.accountFor(this.view); }
 
-  /** The chart's current price (the replayed candle's close while replaying). */
-  priceOf(view) { return view?.feed ? view.lastBar?.close : undefined; }
+  /**
+   * Price used for a manual trade. Replay owns this market price separately from PaperAccount.last:
+   * the account's last price is only an execution/P&L cursor and must never leak into a new entry.
+   */
+  priceOf(view) {
+    if (!view?.feed) return undefined;
+    const replayPx = view.replay?.price;
+    return view.replay && Number.isFinite(replayPx) ? replayPx : view.lastBar?.close;
+  }
   /** A price rounded to the decimals a chart of this symbol shows (77021.297 → 77021.30). */
   roundPrice(symbol, price) {
     const v = [this.view, ...this.getViews()].find((x) => x?.state.symbol === symbol && x.bars.length);
@@ -170,8 +215,187 @@ export class TradingPanel {
     return q >= 1 ? Math.floor(q) : Number(q.toPrecision(1)) || 1;
   }
 
-  /** "Now" for an order: the replay's clock while replaying, else the real time. */
-  timeOf(view) { return view?.replay ? view.utcAt(view.lastBar.time) : Math.floor(Date.now() / 1000); }
+  /** "Now" for a manual replay order: the end of the same visible candle used by priceOf(). */
+  timeOf(view) {
+    if (view?.replay) {
+      const priceTime = Number(view.replay.priceTime);
+      if (Number.isFinite(priceTime)) return Math.floor(priceTime);
+      const clock = Number(view.replay.clock);
+      if (Number.isFinite(clock)) return Math.floor(clock);
+    }
+    return Math.floor(Date.now() / 1000);
+  }
+
+  setReplayEntryPrefs({ riskPct, slPct } = {}) {
+    if (Number.isFinite(riskPct) && riskPct > 0 && riskPct <= 100) {
+      this.quickRiskPct = riskPct;
+      store.set('paperRiskPct', riskPct);
+    }
+    if (Number.isFinite(slPct) && slPct > 0 && slPct < 100) {
+      this.quickSlPct = slPct;
+      store.set('paperSlPct', slPct);
+    }
+  }
+
+  replayTargets(acct, symbol) {
+    return acct.orders.filter((o) => o.symbol === symbol && o.reduceOnly && o.meta?.kind === 'replay-tp');
+  }
+
+  replayTargetQty(view, pct, exceptId = null) {
+    const acct = this.accountFor(view);
+    const sym = view.state.symbol;
+    const p = acct.positions[sym];
+    if (!p) return 0;
+    const reserved = this.replayTargets(acct, sym)
+      .filter((o) => o.id !== exceptId)
+      .reduce((sum, o) => sum + o.qty, 0);
+    const available = Math.max(0, Math.abs(p.qty) - reserved);
+    return Math.min(partialPositionQty(initialPositionQty(p), pct, wholeUnits(view)), available);
+  }
+
+  /** Keep replay exit orders allocated to no more shares than the position actually has. */
+  normalizeReplayTargets(acct, symbol) {
+    const p = acct.positions[symbol];
+    let left = Math.abs(p?.qty || 0);
+    for (const o of this.replayTargets(acct, symbol)) {
+      if (!(left > 0)) { acct.cancelOrder(o.id); continue; }
+      const qty = Number(Math.min(o.qty, left).toPrecision(8));
+      if (!(qty > 0)) { acct.cancelOrder(o.id); continue; }
+      o.qty = qty;
+      left -= qty;
+    }
+  }
+
+  replayTradeModel(view) {
+    if (!view?.replay) return null;
+    const acct = this.accountFor(view);
+    const sym = view.state.symbol;
+    const p = acct.positions[sym];
+    const other = this.replayWorkElsewhere(view);
+    if (other) {
+      return {
+        price: this.priceOf(view),
+        position: {
+          label: t('trade.quick.otherPosition', { symbol: displayTicker(other) }),
+          pnl: '', pnlClass: '', foreign: true, can25: false, can50: false, targets: [],
+        },
+      };
+    }
+    if (p) {
+      const current = Math.abs(p.qty);
+      const initial = initialPositionQty(p);
+      const u = acct.unrealized(sym);
+      const targets = this.replayTargets(acct, sym).slice(0, MAX_REPLAY_TARGETS).map((o) => ({
+        id: o.id,
+        targetPct: ((o.price / p.avg) - 1) * 100,
+        exitPct: initial > 0 ? Math.min(100, (o.qty / initial) * 100) : 0,
+        qty: Math.min(o.qty, current),
+      }));
+      return {
+        price: this.priceOf(view),
+        position: {
+          label: t('trade.quick.position', {
+            side: t(p.qty > 0 ? 'common.long' : 'common.short'),
+            qty: fmtQty(current), initial: fmtQty(initial), price: fmtPrice(p.avg),
+          }),
+          pnl: money(u, true), pnlClass: cls(u),
+          stopPct: p.sl != null ? ((p.sl / p.avg) - 1) * 100 : null,
+          targets,
+          canAddTarget: targets.length < MAX_REPLAY_TARGETS && this.replayTargetQty(view, 100) > 0,
+          can25: partialPositionQty(initial, 25, wholeUnits(view)) > 0,
+          can50: partialPositionQty(initial, 50, wholeUnits(view)) > 0,
+        },
+      };
+    }
+    const entry = this.priceOf(view);
+    const sl = Number.isFinite(entry) ? this.roundPrice(sym, entry * (1 - this.quickSlPct / 100)) : null;
+    const equity = acct.equity;
+    const buyingPower = Math.max(0, equity * acct.settings.leverage - acct.exposure());
+    const qty = riskPositionSize({ equity, riskPct: this.quickRiskPct, entry, stop: sl, buyingPower, wholeShares: wholeUnits(view) });
+    return {
+      price: entry, riskPct: this.quickRiskPct, slPct: this.quickSlPct, qty,
+      disabled: !(qty > 0 && Number.isFinite(sl) && sl > 0 && sl < entry),
+    };
+  }
+
+  quickDraft(view, values) {
+    if (!view?.replay) return;
+    this.setReplayEntryPrefs({ riskPct: Number(values.riskPct), slPct: Number(values.slPct) });
+    this.refresh(true);
+  }
+
+  quickRiskTrade(view, values = {}) {
+    if (!view?.replay || this.replayWorkBlocked(view)) return;
+    const entry = this.priceOf(view);
+    const riskPct = Number(values.riskPct);
+    const slPct = Math.abs(Number(values.slPct));
+    if (!(riskPct > 0 && riskPct <= 100)) { this.toast(t('trade.toast.riskPct')); return; }
+    if (!(slPct > 0 && slPct < 100 && Number.isFinite(entry))) { this.toast(t('trade.toast.slPct')); return; }
+    this.setReplayEntryPrefs({ riskPct, slPct });
+    const m = this.replayTradeModel(view);
+    if (!(m?.qty > 0)) { this.toast(t('trade.toast.riskQty')); return; }
+    const sl = this.roundPrice(view.state.symbol, entry * (1 - slPct / 100));
+    this.place(view, { side: 'buy', type: 'market', qty: m.qty, sl });
+  }
+
+  quickStopPct(view, stopPct) {
+    if (!view?.replay || this.replayWorkBlocked(view)) return;
+    const acct = this.accountFor(view);
+    const sym = view.state.symbol;
+    const p = acct.positions[sym];
+    if (!p || !Number.isFinite(stopPct)) return;
+    const r = acct.setBracket(sym, { sl: this.roundPrice(sym, p.avg * (1 + stopPct / 100)) });
+    if (!r.ok) this.toast(r.error); else this.changed(acct);
+  }
+
+  setReplayTarget(view, id, { targetPct, exitPct } = {}) {
+    if (!view?.replay || this.replayWorkBlocked(view)) return false;
+    const acct = this.accountFor(view);
+    const sym = view.state.symbol;
+    const p = acct.positions[sym];
+    const targets = this.replayTargets(acct, sym);
+    const order = id ? targets.find((o) => o.id === id) : null;
+    targetPct = Number(targetPct);
+    exitPct = Number(exitPct);
+    if (!p || (id && !order) || (!id && targets.length >= MAX_REPLAY_TARGETS)) return false;
+    if (!(targetPct > 0) || !(exitPct > 0 && exitPct <= 100)) {
+      this.toast(t('trade.toast.targetValues'));
+      return false;
+    }
+
+    const qty = this.replayTargetQty(view, exitPct, id);
+    if (!(qty > 0)) return false;
+    const price = this.roundPrice(sym, p.avg * (1 + targetPct / 100));
+    const at = { price: this.priceOf(view), time: this.timeOf(view) };
+    const res = id
+      ? acct.modifyOrder(id, { qty, price }, at)
+      : acct.placeOrder({ symbol: sym, side: 'sell', type: 'limit', qty, price, reduceOnly: true, meta: { kind: 'replay-tp' } }, at);
+    if (!res.ok) { this.toast(res.error); return false; }
+    if (res.fills.length) this.handleFills(acct, res.fills, true); else this.changed(acct);
+    return true;
+  }
+
+  quickAddTarget(view, values) { return this.setReplayTarget(view, null, values); }
+  quickUpdateTarget(view, id, values) { this.setReplayTarget(view, id, values); }
+
+  quickRemoveTarget(view, id) {
+    if (!view?.replay) return;
+    const acct = this.accountFor(view);
+    if (acct.cancelOrder(id)) this.changed(acct);
+  }
+
+  closePercent(view, pct) {
+    if (!view) return;
+    const acct = this.accountFor(view);
+    const sym = view.state.symbol;
+    const p = acct.positions[sym];
+    if (!p) return;
+    const qty = Math.min(Math.abs(p.qty), partialPositionQty(initialPositionQty(p), pct, wholeUnits(view)));
+    if (!(qty > 0)) return;
+    const r = acct.closePosition(sym, { price: this.priceOf(view), time: this.timeOf(view), qty });
+    if (!r.ok) { this.toast(r.error); return; }
+    this.handleFills(acct, r.fills);
+  }
 
   // --- prices ------------------------------------------------------------------
 
@@ -190,24 +414,54 @@ export class TradingPanel {
     else if (this.live.positions[sym] || view === this.view) this.refresh();
   }
 
+  /** Runs an interval through minute Replay data when available; null means use the visible bars. */
+  replayMinuteFills(view, acct, symbol, end) {
+    if (!acct.hasWork(symbol)) return null;
+    const exact = view.replayExecutionBars?.(acct.clock ?? 0, end);
+    if (!Array.isArray(exact)) return null;
+    const fills = [];
+    for (const b of exact) {
+      const at = (Number.isFinite(b.utcTime) ? b.utcTime : view.barUtc(b)) + 60;
+      if (at <= (acct.clock ?? 0) + 1) continue;
+      fills.push(...acct.bar(symbol, b, at));
+      acct.clock = Math.max(acct.clock ?? 0, at);
+    }
+    return fills;
+  }
+
   /** Replay events from a chart: start a practice account, fill orders on each candle, sum up at the end. */
   onReplay(view, event, payload) {
     const sym = view.state.symbol;
     if (event === 'start') {
       const { balance, commission, slippage, leverage } = this.live.settings;
       view.replayAccount = new PaperAccount({ balance, commission, slippage, leverage });
-      view.replayAccount.last[sym] = view.lastBar?.close;
       view.replayAccount.clock = view.replay.clock;
       this.toast(t('trade.toast.replayStart', { balance: money(balance) }));
     } else if (event === 'bar' && view.replayAccount) {
       const acct = view.replayAccount;
       const start = view.barUtc(payload);
-      const end = start + view.tf.sec;
-      const fills = start < (acct.clock ?? 0) - 1 ? acct.tick(sym, payload.close, end) : acct.bar(sym, payload, start);
+      const end = view.replayBarEnd(payload) ?? (start + view.tf.sec);
+      let fills = this.replayMinuteFills(view, acct, sym, end);
+      if (fills == null) fills = start < (acct.clock ?? 0) - 1 ? acct.tick(sym, payload.close, end) : acct.bar(sym, payload, end);
       acct.clock = Math.max(acct.clock ?? 0, end);
       this.handleFills(acct, fills);
+    } else if (event === 'bridge' && view.replayAccount) {
+      const acct = view.replayAccount;
+      const targetEnd = payload?.targetEnd ?? acct.clock ?? 0;
+      let fills = this.replayMinuteFills(view, acct, sym, targetEnd);
+      if (fills == null) {
+        fills = [];
+        for (const x of payload?.bars || []) {
+          if (x.end <= (acct.clock ?? 0) + 1) continue;
+          fills.push(...acct.bar(sym, x.bar, Math.min(x.end, targetEnd)));
+          acct.clock = Math.max(acct.clock ?? 0, Math.min(x.end, targetEnd));
+        }
+      }
+      acct.clock = Math.max(acct.clock ?? 0, targetEnd);
+      this.handleFills(acct, fills);
     } else if (event === 'resume' && view.replayAccount) {
-      view.replayAccount.last[sym] = view.lastBar?.close;
+      const acct = view.replayAccount;
+      if (acct.hasWork(sym)) view.ensureReplayExecution?.();
     } else if (event === 'stop') {
       const acct = view.replayAccount;
       view.replayAccount = null;
@@ -225,6 +479,34 @@ export class TradingPanel {
       this.toast(payload);
     }
     this.refresh(true);
+  }
+
+  replayWorkSymbols(view) {
+    const acct = view?.replayAccount;
+    if (!acct) return [];
+    return [...new Set([...Object.keys(acct.positions), ...acct.orders.map((o) => o.symbol)])];
+  }
+
+  hasReplayWork(view) { return this.replayWorkSymbols(view).length > 0; }
+
+  replayWorkElsewhere(view) {
+    const current = view?.state.symbol;
+    return this.replayWorkSymbols(view).find((sym) => sym !== current) || null;
+  }
+
+  replayWorkBlocked(view) {
+    const other = this.replayWorkElsewhere(view);
+    if (!other) return false;
+    this.toast(t('trade.toast.replayReturnToSymbol', { symbol: displayTicker(other) }));
+    return true;
+  }
+
+  canAdvanceReplay(view) { return !this.replayWorkBlocked(view); }
+
+  canRestartReplay(view) {
+    if (!this.hasReplayWork(view)) return true;
+    this.toast(t('trade.toast.replayRestartLocked'));
+    return false;
   }
 
   /** A chart changed symbol or timeframe, or became the active one. */
@@ -274,16 +556,19 @@ export class TradingPanel {
   }
 
   place(view, o) {
-    if (!view) return;
-    if (view.replayPick) { this.toast(t('trade.toast.pickStart')); return; }
-    if (!view.lastBar || !view.feed) { this.toast(t('trade.toast.waitChart')); return; }
+    if (!view) return false;
+    if (view.replay && this.replayWorkBlocked(view)) return false;
+    if (view.replayPick) { this.toast(t('trade.toast.pickStart')); return false; }
+    if (!view.lastBar || !view.feed) { this.toast(t('trade.toast.waitChart')); return false; }
     const acct = this.accountFor(view);
     const res = acct.placeOrder({ ...o, symbol: view.state.symbol }, { price: this.priceOf(view), time: this.timeOf(view) });
-    if (!res.ok) { this.toast(res.error); return; }
+    if (!res.ok) { this.toast(res.error); return false; }
     if (!res.fills.length) {
       this.toast(t(sideType('trade.toast.placed.', o.side, o.type), { qty: fmtQty(o.qty), symbol: displayTicker(view.state.symbol), price: fmtPrice(res.order.price) }));
       this.changed(acct);
     } else this.handleFills(acct, res.fills, true);
+    if (view.replay && acct.hasWork(view.state.symbol)) view.ensureReplayExecution?.();
+    return true;
   }
 
   /** A paper line was dragged on a chart: move the stop, target or order. */
@@ -299,6 +584,7 @@ export class TradingPanel {
   }
 
   handleFills(acct, fills, quiet = false) {
+    for (const sym of new Set(fills.map((f) => f.symbol).filter(Boolean))) this.normalizeReplayTargets(acct, sym);
     for (const f of fills) {
       // paper.js rejects a triggered order for one reason only: not enough buying power.
       if (f.rejected) { this.toast(t('trade.toast.rejected', { qty: fmtQty(f.order.qty), symbol: displayTicker(f.symbol) })); continue; }
@@ -352,11 +638,12 @@ export class TradingPanel {
     for (const v of this.getViews()) {
       const acct = this.accountFor(v);
       const sym = v.state.symbol;
+      const replayModel = v.replay ? this.replayTradeModel(v) : null;
       const lines = paperLines(acct, sym);
       if (!this.evaluate && acct === this.live) for (const l of lines) l.drag = false;
       v.setPaperLines(lines);
       v.setPaperFills(acct.fills.filter((f) => f.symbol === sym).slice(-300));
-      v.setQuickTrade((this.isOpen && v === active) || !!v.replay, this.qtyFor(v));
+      v.setQuickTrade((this.isOpen && v === active) || !!v.replay, this.qtyFor(v), replayModel);
     }
     if (this.isOpen) { this.syncTicket(); this.render(); this.updateTicket(); }
   }

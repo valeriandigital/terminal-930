@@ -187,6 +187,68 @@ test('working orders: cancel, modify (and fill when moved through the price)', (
   assert.equal(a.orders.length, 0);
 });
 
+test('position keeps its original size through partial exits', () => {
+  const a = new PaperAccount();
+  a.placeOrder({ symbol: S, side: 'buy', qty: 100 }, { price: 100, time: 1 });
+  assert.equal(a.positions[S].initialQty, 100);
+  a.closePosition(S, { price: 105, time: 2, qty: 25 });
+  assert.equal(a.positions[S].qty, 75);
+  assert.equal(a.positions[S].initialQty, 100);
+  a.closePosition(S, { price: 106, time: 3, qty: 25 });
+  assert.equal(a.positions[S].qty, 50);
+  assert.equal(a.positions[S].initialQty, 100);
+
+  const saved = new PaperAccount({}, JSON.parse(JSON.stringify(a.toJSON())));
+  assert.equal(saved.positions[S].initialQty, 100);
+});
+
+test('reduce-only limit exits can scale out but never flip the position', () => {
+  const a = new PaperAccount();
+  a.placeOrder({ symbol: S, side: 'buy', qty: 100, sl: 90 }, { price: 100, time: 1 });
+  const a1 = a.placeOrder({ symbol: S, side: 'sell', type: 'limit', qty: 30, price: 110, reduceOnly: true }, { price: 100, time: 2 });
+  const a2 = a.placeOrder({ symbol: S, side: 'sell', type: 'limit', qty: 50, price: 120, reduceOnly: true }, { price: 100, time: 2 });
+  assert.ok(a1.ok && a2.ok);
+  a.bar(S, { open: 105, high: 112, low: 104, close: 111 }, 3);
+  assert.equal(a.positions[S].qty, 70);
+  assert.equal(a.positions[S].sl, 90);
+  assert.equal(a.orders.length, 1);
+
+  // A manual exit leaves only 10 shares. The remaining 50-share target must close those 10,
+  // never create a 40-share short.
+  a.closePosition(S, { price: 108, time: 4, qty: 60 });
+  assert.equal(a.positions[S].qty, 10);
+  const fills = a.bar(S, { open: 109, high: 125, low: 108, close: 123 }, 5);
+  assert.equal(fills[0].qty, 10);
+  assert.equal(a.positions[S], undefined);
+  assert.equal(a.orders.length, 0);
+});
+
+test('reduce-only orders disappear when another exit closes the position', () => {
+  const a = new PaperAccount();
+  a.placeOrder({ symbol: S, side: 'buy', qty: 10, sl: 95 }, { price: 100 });
+  assert.ok(a.placeOrder({ symbol: S, side: 'sell', type: 'limit', qty: 5, price: 120, reduceOnly: true }).ok);
+  a.tick(S, 94);
+  assert.equal(a.positions[S], undefined);
+  assert.equal(a.orders.length, 0);
+  assert.match(a.placeOrder({ symbol: S, side: 'sell', type: 'limit', qty: 1, price: 120, reduceOnly: true }).error, /open position/);
+});
+
+test('a moved reduce-only target stays reduce-only and keeps its metadata', () => {
+  const a = new PaperAccount();
+  a.placeOrder({ symbol: S, side: 'buy', qty: 100 }, { price: 100 });
+  const { order } = a.placeOrder({
+    symbol: S, side: 'sell', type: 'limit', qty: 30, price: 110, reduceOnly: true,
+    meta: { kind: 'replay-tp' },
+  }, { price: 100 });
+  const r = a.modifyOrder(order.id, { qty: 40, price: 115 }, { price: 100 });
+  assert.ok(r.ok);
+  assert.equal(r.order.id, order.id);
+  assert.equal(r.order.qty, 40);
+  assert.equal(r.order.price, 115);
+  assert.equal(r.order.reduceOnly, true);
+  assert.deepEqual(r.order.meta, { kind: 'replay-tp' });
+});
+
 test('save and restore, stats and reset', () => {
   const a = new PaperAccount({ balance: 5000 });
   a.placeOrder({ symbol: S, side: 'buy', qty: 1 }, { price: 100 });

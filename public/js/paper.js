@@ -29,6 +29,9 @@ export class PaperAccount {
     this.settings = s;
     this.cash = finite(saved?.cash) ? saved.cash : s.balance;
     this.positions = saved?.positions ? JSON.parse(JSON.stringify(saved.positions)) : {};
+    for (const p of Object.values(this.positions)) {
+      if (!finite(p.initialQty) || p.initialQty <= 0) p.initialQty = Math.abs(p.qty);
+    }
     this.orders = saved?.orders ? JSON.parse(JSON.stringify(saved.orders)) : [];
     this.trades = saved?.trades ? [...saved.trades] : [];
     this.fills = saved?.fills ? [...saved.fills] : [];
@@ -87,14 +90,15 @@ export class PaperAccount {
 
   /**
    * Places an order. o: { symbol, side: 'buy'|'sell', type: 'market'|'limit'|'stop', qty,
-   * price (limit/stop level), sl, tp }. at: { price (current market price), time }.
+   * price (limit/stop level), sl, tp, reduceOnly, meta }. at: { price (current market price), time }.
    * Returns { ok, order?, fills: [...], error? }. Marketable orders fill right away.
    */
   placeOrder(o, at = {}) {
     const symbol = o.symbol;
     const side = o.side;
     const type = o.type || 'market';
-    const qty = Number(o.qty);
+    let qty = Number(o.qty);
+    const reduceOnly = !!o.reduceOnly;
     const price = opt(o.price);
     const sl = opt(o.sl);
     const tp = opt(o.tp);
@@ -104,6 +108,12 @@ export class PaperAccount {
     if (side !== 'buy' && side !== 'sell') return { ok: false, error: t('paper.err.side') };
     if (!ORDER_TYPES[type]) return { ok: false, error: t('paper.err.type') };
     if (!finite(qty) || qty <= 0) return { ok: false, error: t('paper.err.qty') };
+    if (reduceOnly) {
+      const p = this.positions[symbol];
+      const reduces = p && ((p.qty > 0 && side === 'sell') || (p.qty < 0 && side === 'buy'));
+      if (!reduces) return { ok: false, error: t('paper.err.reduceOnly') };
+      qty = Math.min(qty, Math.abs(p.qty));
+    }
     if (type !== 'market' && (!finite(price) || price <= 0)) return { ok: false, error: type === 'stop' ? t('paper.err.stopPrice') : t('paper.err.limitPrice') };
     if (type === 'market' && !finite(now)) return { ok: false, error: t('paper.err.noPriceYet') };
     const marketable = type === 'market'
@@ -112,7 +122,10 @@ export class PaperAccount {
     const bad = this.checkBracket(side, marketable ? now : price, sl, tp);
     if (bad) return { ok: false, error: bad };
 
-    const order = { id: `o${++this.seq}`, symbol, side, type, qty, price: type === 'market' ? null : price, sl, tp, created: at.time ?? null };
+    const order = {
+      id: `o${++this.seq}`, symbol, side, type, qty, price: type === 'market' ? null : price,
+      sl, tp, reduceOnly, meta: o.meta ?? null, created: at.time ?? null,
+    };
     if (marketable) {
       const fillAt = type === 'limit' ? now : this.slip(side, now);
       const err = this.checkBuyingPower(symbol, side, qty, fillAt);
@@ -250,6 +263,14 @@ export class PaperAccount {
     return null;
   }
 
+  cleanReduceOnly(symbol) {
+    const p = this.positions[symbol];
+    this.orders = this.orders.filter((o) => {
+      if (!o.reduceOnly || o.symbol !== symbol) return true;
+      return !!p && ((p.qty > 0 && o.side === 'sell') || (p.qty < 0 && o.side === 'buy'));
+    });
+  }
+
   /** Orders and stops that can fill on this symbol: [{ kind, side, level, isStop, order? }]. */
   triggers(symbol) {
     const out = [];
@@ -294,11 +315,19 @@ export class PaperAccount {
         const px = t.isStop ? this.slip(t.side, best.at) : best.at;
         if (t.kind === 'order') {
           this.orders = this.orders.filter((o) => o !== t.order);
-          if (this.checkBuyingPower(symbol, t.side, t.order.qty, px)) {
-            fills.push({ rejected: true, order: t.order, reason: 'Not enough buying power', symbol, time });
+          let order = t.order;
+          if (order.reduceOnly) {
+            const p = this.positions[symbol];
+            const reduces = p && ((p.qty > 0 && order.side === 'sell') || (p.qty < 0 && order.side === 'buy'));
+            if (!reduces) continue;
+            order = { ...order, qty: Math.min(order.qty, Math.abs(p.qty)) };
+            if (!(order.qty > EPS)) continue;
+          }
+          if (this.checkBuyingPower(symbol, t.side, order.qty, px)) {
+            fills.push({ rejected: true, order, reason: 'Not enough buying power', symbol, time });
             continue;
           }
-          fills.push(...this.fill(t.order, px, time, t.isStop ? 'Stop' : 'Limit'));
+          fills.push(...this.fill(order, px, time, t.isStop ? 'Stop' : 'Limit'));
         } else {
           const p = this.positions[symbol];
           fills.push(...this.fill({ id: null, symbol, side: t.side, qty: Math.abs(p.qty) }, px, time, t.kind === 'sl' ? 'Stop loss' : 'Take profit'));
@@ -322,6 +351,7 @@ export class PaperAccount {
     const out = [fill];
 
     let p = this.positions[symbol];
+    const adding = !!p && Math.sign(p.qty) === sgn;
     if (p && Math.sign(p.qty) !== sgn) {
       // Reduce or close (and maybe flip below).
       const close = Math.min(qty, Math.abs(p.qty));
@@ -342,12 +372,12 @@ export class PaperAccount {
       p.qty = round(p.qty - dir * close);
       qty = round(qty - close);
       if (Math.abs(p.qty) < EPS) { delete this.positions[symbol]; p = null; }
-      if (qty < EPS) return out;
+      if (qty < EPS) { this.cleanReduceOnly(symbol); return out; }
       // What's left opens a position the other way, at commission already paid for this fill.
-      this.positions[symbol] = p = { qty: 0, avg: price, sl: null, tp: null, opened: time, comm: 0 };
+      this.positions[symbol] = p = { qty: 0, initialQty: 0, avg: price, sl: null, tp: null, opened: time, comm: 0 };
       p.comm = commission * (qty / order.qty);
     } else if (!p) {
-      this.positions[symbol] = p = { qty: 0, avg: price, sl: null, tp: null, opened: time, comm: 0 };
+      this.positions[symbol] = p = { qty: 0, initialQty: 0, avg: price, sl: null, tp: null, opened: time, comm: 0 };
       p.comm = commission;
     } else {
       p.comm += commission;
@@ -355,8 +385,11 @@ export class PaperAccount {
     const next = round(p.qty + sgn * qty);
     p.avg = (Math.abs(p.qty) * p.avg + qty * price) / Math.abs(next);
     p.qty = next;
+    if (adding) p.initialQty = round((p.initialQty || Math.abs(next) - qty) + qty);
+    else if (!(p.initialQty > 0)) p.initialQty = Math.abs(next);
     if (order.sl != null) p.sl = order.sl;
     if (order.tp != null) p.tp = order.tp;
+    this.cleanReduceOnly(symbol);
     return out;
   }
 }

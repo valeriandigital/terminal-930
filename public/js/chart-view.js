@@ -41,10 +41,67 @@ import { clampPosition } from './favorite-tools.js';
 
 const DAY = 86400;
 const REPLAY_POSITION_KEY = 'replayBarPosition';
+const QUICK_TRADE_POSITION_KEY = 'quickTradePosition';
 
-function cleanReplayPosition(value) {
+function cleanFloatingPosition(value) {
   return value && Number.isFinite(value.x) && Number.isFinite(value.y)
     ? { x: Math.max(0, value.x), y: Math.max(0, value.y) } : null;
+}
+
+function floatingPanel(host, element, grip, storageKey, defaultPosition) {
+  let saved = cleanFloatingPosition(store.get(storageKey, null));
+  let shown = null;
+  let drag = null;
+
+  const place = () => {
+    if (!element || element.hidden) return;
+    const rect = element.getBoundingClientRect();
+    if (!rect.width || !rect.height) return;
+    const source = drag?.position || saved || defaultPosition(rect);
+    shown = clampPosition(source, { width: host.clientWidth, height: host.clientHeight }, rect);
+    element.style.left = `${shown.x}px`;
+    element.style.top = `${shown.y}px`;
+  };
+
+  const end = () => {
+    if (!drag) return;
+    const done = drag;
+    drag = null;
+    element.classList.remove('dragging');
+    if (shown) {
+      saved = { ...shown };
+      store.set(storageKey, saved);
+    }
+    if (done.grip.hasPointerCapture(done.id)) done.grip.releasePointerCapture(done.id);
+  };
+
+  grip.addEventListener('pointerdown', (e) => {
+    if (e.button !== 0 || drag) return;
+    e.preventDefault();
+    e.stopPropagation();
+    place();
+    if (!shown) return;
+    drag = {
+      id: e.pointerId, x: e.clientX, y: e.clientY,
+      start: { ...shown }, position: { ...shown }, grip,
+    };
+    grip.setPointerCapture(e.pointerId);
+    element.classList.add('dragging');
+  });
+  grip.addEventListener('pointermove', (e) => {
+    if (!drag || drag.id !== e.pointerId) return;
+    e.preventDefault();
+    drag.position = { x: drag.start.x + e.clientX - drag.x, y: drag.start.y + e.clientY - drag.y };
+    place();
+  });
+  for (const type of ['pointerup', 'pointercancel', 'lostpointercapture']) {
+    grip.addEventListener(type, (e) => { if (drag?.id === e.pointerId) end(); });
+  }
+  grip.addEventListener('click', (e) => e.stopPropagation());
+
+  const onBlur = () => end();
+  window.addEventListener('blur', onBlur);
+  return { place, end, destroy: () => { end(); window.removeEventListener('blur', onBlur); } };
 }
 const FLUSH_MS = 100;        // live redraws at most ~10 times per second per chart
 const SCRIPT_MIN_MS = 250;   // user scripts re-run at most ~4 times per second per chart
@@ -349,7 +406,8 @@ export const settingsOpen = () => !!settings.el && !settings.el.hidden;
 export class ChartView {
   /**
    * hooks: onActivate, onChange, onStatus, onUpdate, onCrosshair, onToolChange, onMaximize,
-   *        onPopout, onSearch, onEditScript, onCreateAlert, onEditAlertLine — called with (view, ...)
+   *        onPopout, onSearch, onEditScript, onCreateAlert, onEditAlertLine,
+   *        onBeforeReplayRestart, onBeforeReplayAdvance — called with (view, ...)
    */
   constructor(host, state, hooks = {}) {
     initSettings();
@@ -365,9 +423,44 @@ export class ChartView {
         <div class="lg-title"><span class="lg-name"></span><span class="lg-meta"></span>
           <button class="lg-all" data-act="all-eye" hidden></button>
           <div class="qt" hidden>
-            <button class="qt-sell" data-qt="sell" title="${t('chart.qtSellTitle')}"><small>${t('common.sell')}</small><b class="qt-px">—</b></button>
-            <input class="qt-qty" type="number" min="0" step="any" aria-label="${t('chart.quantity')}" title="${t('chart.quantity')}">
-            <button class="qt-buy" data-qt="buy" title="${t('chart.qtBuyTitle')}"><small>${t('common.buy')}</small><b class="qt-px">—</b></button>
+            <button type="button" class="qt-grip" title="${t('draw.favorites.move')}" aria-label="${t('draw.favorites.move')}"><svg viewBox="0 0 12 24" width="12" height="24" aria-hidden="true" fill="currentColor"><circle cx="4" cy="7" r="1"/><circle cx="8" cy="7" r="1"/><circle cx="4" cy="12" r="1"/><circle cx="8" cy="12" r="1"/><circle cx="4" cy="17" r="1"/><circle cx="8" cy="17" r="1"/></svg></button>
+            <button type="button" class="qt-levels" data-qt-levels title="${t('trade.quick.hideLevels')}" aria-label="${t('trade.quick.hideLevels')}" aria-pressed="true">${ICON_EYE}</button>
+            <div class="qt-basic">
+              <button class="qt-sell" data-qt="sell" title="${t('chart.qtSellTitle')}"><small>${t('common.sell')}</small><b class="qt-px">—</b></button>
+              <input class="qt-qty" type="number" min="0" step="any" aria-label="${t('chart.quantity')}" title="${t('chart.quantity')}">
+              <button class="qt-buy" data-qt="buy" title="${t('chart.qtBuyTitle')}"><small>${t('common.buy')}</small><b class="qt-px">—</b></button>
+            </div>
+            <div class="qt-replay" hidden>
+              <div class="qt-entry">
+                <label class="qt-field"><small>${t('trade.quick.risk')}</small><input class="qt-risk" type="number" min="0.01" max="100" step="0.05"></label>
+                <label class="qt-field"><small>${t('trade.quick.slPct')}</small><input class="qt-sl-pct" type="number" min="0.01" max="99" step="0.1"></label>
+                <span class="qt-field qt-risk-size"><small>${t('trade.quick.qty')}</small><b class="qt-risk-qty">—</b></span>
+                <button class="qt-buy qt-risk-buy" data-qt-risk-buy><small>${t('common.buy')}</small><b class="qt-px">—</b></button>
+              </div>
+              <div class="qt-position" hidden>
+                <div class="qt-position-main">
+                  <span class="qt-pos-summary"><small class="qt-pos-label"></small><b class="qt-pos-pnl"></b></span>
+                  <label class="qt-field qt-stop-field"><small>${t('trade.quick.stopPct')}</small><input class="qt-stop-pct" type="number" step="0.1"></label>
+                  <button class="qt-close" data-qt-close="25">${t('common.sell')} 25%</button>
+                  <button class="qt-close" data-qt-close="50">${t('common.sell')} 50%</button>
+                  <button class="qt-close qt-close-all" data-qt-close="100">${t('trade.closePos')}</button>
+                </div>
+                <div class="qt-targets">
+                  ${[0, 1, 2].map((i) => `<div class="qt-target-row" data-qt-target-row="${i}" hidden>
+                    <b>TP${i + 1}</b>
+                    <label class="qt-field"><small>${t('trade.quick.targetPct')}</small><input class="qt-target-pct" type="number" min="0.1" step="0.1"></label>
+                    <label class="qt-field"><small>${t('trade.quick.exitPct')}</small><input class="qt-target-exit" type="number" min="0.01" max="100" step="1"></label>
+                    <span class="qt-target-qty"></span>
+                    <button type="button" class="qt-target-remove" data-qt-target-remove title="${t('common.remove')}" aria-label="${t('common.remove')}">×</button>
+                  </div>`).join('')}
+                  <div class="qt-target-add-row">
+                    <label class="qt-field"><small>${t('trade.quick.targetPct')}</small><input class="qt-new-target-pct" type="number" min="0.1" step="0.1"></label>
+                    <label class="qt-field"><small>${t('trade.quick.exitPct')}</small><input class="qt-new-target-exit" type="number" min="0.01" max="100" step="1" value="50"></label>
+                    <button type="button" class="qt-add-target" data-qt-target-add>+${t('trade.quick.tp')}</button>
+                  </div>
+                </div>
+              </div>
+            </div>
           </div>
         </div>
         <div class="lg-ohlc"></div>
@@ -434,6 +527,9 @@ export class ChartView {
       <div class="overlay error" hidden></div>`;
     host.append(this.el);
     this.chartEl = this.el.querySelector('.chart-host');
+    // Quick trading is a floating chart overlay, not part of the indicator legend.
+    this.quickTradeEl = this.q('.qt');
+    this.el.append(this.quickTradeEl);
     // The clock the labels use, read once: the settings dialog reloads the page after saving.
     this.tzZone = chosenZone();
     // Empty bars right of the last candle (issue #31), read once like the clock. They are also the
@@ -482,13 +578,12 @@ export class ChartView {
     this.destroyed = false;
     this.replay = null;          // { all, idx, clock, playing, speed, timer } while replaying
     this.replayPick = false;     // choosing the replay's first candle
-    this.replayBarPosition = cleanReplayPosition(store.get(REPLAY_POSITION_KEY, null));
-    this.replayBarShownPosition = null;
-    this.replayBarDrag = null;
-    this.replayBarOnBlur = null;
+    this.replayFloat = null;
+    this.quickTradeFloat = null;
     this.paperLines = new Map(); // id -> { spec, line } (paper-trading positions, stops, orders)
     this.paperFills = [];
     this.paperMarkers = null;
+    this.paperLinesVisible = true;
     this.drag = null;
 
     this.drawings = new DrawingLayer({
@@ -616,62 +711,8 @@ export class ChartView {
     return { x: (this.el.clientWidth - bar.width) / 2, y: paneBottom - bar.height - 56 };
   }
 
-  /** Same clamping model as FavoriteToolsBar: stay visible without changing the saved position on resize. */
-  placeReplayBar() {
-    const bar = this.q('.replay-bar');
-    if (!bar || bar.hidden) return;
-    const rect = bar.getBoundingClientRect();
-    if (!rect.width || !rect.height) return;
-    const position = this.replayBarDrag?.position || this.replayBarPosition || this.defaultReplayBarPosition(rect);
-    this.replayBarShownPosition = clampPosition(position,
-      { width: this.el.clientWidth, height: this.el.clientHeight }, rect);
-    bar.style.left = `${this.replayBarShownPosition.x}px`;
-    bar.style.top = `${this.replayBarShownPosition.y}px`;
-  }
-
-  bindReplayBarDrag(grip) {
-    grip.addEventListener('pointerdown', (e) => {
-      if (e.button !== 0 || this.replayBarDrag) return;
-      e.preventDefault();
-      e.stopPropagation();
-      this.placeReplayBar();
-      const start = this.replayBarShownPosition;
-      if (!start) return;
-      this.replayBarDrag = {
-        id: e.pointerId, x: e.clientX, y: e.clientY,
-        start: { ...start }, position: { ...start }, grip,
-      };
-      grip.setPointerCapture(e.pointerId);
-      this.q('.replay-bar').classList.add('dragging');
-    });
-    grip.addEventListener('pointermove', (e) => {
-      const drag = this.replayBarDrag;
-      if (!drag || drag.id !== e.pointerId) return;
-      e.preventDefault();
-      drag.position = { x: drag.start.x + e.clientX - drag.x, y: drag.start.y + e.clientY - drag.y };
-      this.placeReplayBar();
-    });
-    for (const type of ['pointerup', 'pointercancel', 'lostpointercapture']) {
-      grip.addEventListener(type, (e) => {
-        if (this.replayBarDrag?.id === e.pointerId) this.endReplayBarDrag();
-      });
-    }
-    grip.addEventListener('click', (e) => e.stopPropagation());
-    this.replayBarOnBlur = () => this.endReplayBarDrag();
-    window.addEventListener('blur', this.replayBarOnBlur);
-  }
-
-  endReplayBarDrag() {
-    const drag = this.replayBarDrag;
-    if (!drag) return;
-    this.replayBarDrag = null;
-    this.q('.replay-bar')?.classList.remove('dragging');
-    if (this.replayBarShownPosition) {
-      this.replayBarPosition = { ...this.replayBarShownPosition };
-      store.set(REPLAY_POSITION_KEY, this.replayBarPosition);
-    }
-    if (drag.grip.hasPointerCapture(drag.id)) drag.grip.releasePointerCapture(drag.id);
-  }
+  placeReplayBar() { this.replayFloat?.place(); }
+  endReplayBarDrag() { this.replayFloat?.end(); }
 
   /** (x, y) of a mouse event relative to the price pane, or null when outside its plot area. */
   paneCoords(e, allowOutside = false) {
@@ -875,7 +916,11 @@ export class ChartView {
 
     const rpBar = this.q('.replay-bar');
     const banner = this.q('.rp-banner');
-    this.bindReplayBarDrag(rpBar.querySelector('.rp-grip'));
+    this.replayFloat = floatingPanel(this.el, rpBar, rpBar.querySelector('.rp-grip'), REPLAY_POSITION_KEY,
+      (rect) => this.defaultReplayBarPosition(rect));
+    const qt = this.q('.qt');
+    this.quickTradeFloat = floatingPanel(this.el, qt, qt.querySelector('.qt-grip'), QUICK_TRADE_POSITION_KEY,
+      (rect) => this.defaultQuickTradePosition(rect));
     const onReplayClick = (e) => {
       const act = e.target.closest('[data-rp]')?.dataset.rp;
       if (act === 'play') this.toggleReplayPlay();
@@ -899,19 +944,48 @@ export class ChartView {
       else alpacaHintClosed.add(`${this.state.symbol}|${this.tf.id}`); // this chart only
     });
     this.q('.qt').addEventListener('click', (e) => {
+      if (e.target.closest('[data-qt-levels]')) { this.togglePaperLines(); return; }
+      const remove = e.target.closest('[data-qt-target-remove]')?.closest('[data-qt-target-row]');
+      if (remove?.dataset.id) { this.hooks.onQuickTargetRemove?.(this, remove.dataset.id); return; }
+      if (e.target.closest('[data-qt-target-add]')) {
+        const values = this.quickNewTargetValues();
+        if (this.hooks.onQuickTargetAdd?.(this, values)) {
+          const stopPct = Math.abs(Number(this.q('.qt-stop-pct').value));
+          this.q('.qt-new-target-pct').value = stopPct > 0 ? String(stopPct) : '';
+        }
+        return;
+      }
+      const close = Number(e.target.closest('[data-qt-close]')?.dataset.qtClose);
+      if (close) { this.hooks.onQuickClose?.(this, close); return; }
+      if (e.target.closest('[data-qt-risk-buy]')) { this.hooks.onQuickRiskTrade?.(this, this.quickRiskValues()); return; }
       const side = e.target.closest('[data-qt]')?.dataset.qt;
       if (side) this.hooks.onQuickTrade?.(this, side, Number(this.q('.qt-qty').value));
+    });
+    this.q('.qt').addEventListener('change', (e) => {
+      if (e.target.matches('.qt-risk, .qt-sl-pct')) { this.hooks.onQuickDraft?.(this, this.quickRiskValues()); return; }
+      if (e.target.matches('.qt-stop-pct')) {
+        const stopPct = Number(e.target.value);
+        if (Number.isFinite(stopPct) && stopPct !== 0) this.q('.qt-new-target-pct').value = String(Math.abs(stopPct));
+        this.hooks.onQuickStop?.(this, stopPct);
+        return;
+      }
+      const row = e.target.closest('[data-qt-target-row]');
+      if (row?.dataset.id && e.target.matches('.qt-target-pct, .qt-target-exit')) {
+        this.hooks.onQuickTargetChange?.(this, row.dataset.id, this.quickTargetValues(row));
+      }
     });
     this.q('.qt-qty').addEventListener('change', (e) => this.hooks.onQuickQty?.(this, Number(e.target.value)));
 
     this.resizeObserver = new ResizeObserver(() => {
       this.positionPaneLegends();
       this.placeReplayBar();
+      this.placeQuickTrade();
     });
     this.resizeObserver.observe(this.chartEl);
     this.chartEl.addEventListener('mouseup', () => requestAnimationFrame(() => {
       this.positionPaneLegends();
       this.placeReplayBar();
+      this.placeQuickTrade();
     }));
 
     const onLegendClick = (e) => {
@@ -1700,11 +1774,56 @@ export class ChartView {
     this.positionTimeframeView(view);
   }
 
+  /**
+   * Future bars from the current replay timeframe can safely finish an overlapping bar after
+   * switching to a coarser timeframe. They are temporary: once that one coarse bar is advanced,
+   * the new timeframe owns replay again.
+   */
+  captureReplayBridge(nextTf) {
+    const r = this.replay;
+    if (!r) return null;
+    const currentTf = this.tf;
+    // If this chart is already visually behind the account clock (an unadvanced coarse switch),
+    // keep the finer source captured by the previous switch instead of replacing it with overlap.
+    if (this.replayClock() < r.clock - 1) return r.bridgeSource || null;
+    if (nextTf.sec <= currentTf.sec) return null;
+    const bars = [];
+    for (let i = r.idx + 1; i < r.all.length; i++) {
+      const bar = r.all[i];
+      const start = this.barUtc(bar);
+      const end = this.replayBarEnd(bar);
+      if (Number.isFinite(start) && Number.isFinite(end) && end > r.clock + 1) bars.push({ bar, start, end });
+    }
+    return bars.length ? { clock: r.clock, tf: currentTf.id, bars } : null;
+  }
+
+  replayBridgeStep(r, nextIndex, clock) {
+    const source = r.bridgeSource;
+    const next = r.all[nextIndex];
+    if (!source || !next || source.clock !== clock) return null;
+    const start = this.barUtc(next);
+    const targetEnd = this.replayBarEnd(next);
+    if (!Number.isFinite(start) || !Number.isFinite(targetEnd)
+      || start >= clock - 1 || targetEnd <= clock + 1) return null;
+
+    const bars = source.bars.filter((x) => x.end > clock + 1 && x.start < targetEnd - 1);
+    if (!bars.length) return null;
+    // A following source bar proves there is no missing source history before targetEnd.
+    // Otherwise the last source bar itself must reach the boundary.
+    const covered = source.bars.some((x) => x.start >= targetEnd - 1)
+      || bars[bars.length - 1].end >= targetEnd - 1;
+    return covered ? { index: nextIndex, targetEnd, bars } : null;
+  }
+
   /** Any timeframe: '45m', '4h', or typed forms such as '45', '240', 'D' (see timeframes.js). */
   setTimeframe(tf) {
     const id = tfIdOf(tf);
     if (!id || id === this.state.tf) return;
     const view = this.replay ? null : this.timeframeView();
+    if (this.replay) {
+      this.replay.bridgeSource = this.captureReplayBridge(tfById(id));
+      this.replay.bridgeStep = null;
+    }
     this.state.tf = id;
     this.drawings.setContext(this.state.symbol, this.tf.sec);
     const loaded = this.load(view);
@@ -1903,8 +2022,8 @@ export class ChartView {
     this.shiftMeasure.destroy();
     this.barInspector?.destroy();
     this.tradingHud.destroy();
-    this.endReplayBarDrag();
-    if (this.replayBarOnBlur) window.removeEventListener('blur', this.replayBarOnBlur);
+    this.replayFloat?.destroy();
+    this.quickTradeFloat?.destroy();
     this.destroyed = true;
     clearInterval(this.replay?.timer);
     VIEWS.delete(this);
@@ -2546,6 +2665,7 @@ export class ChartView {
 
   /** Shows every loaded candle and lets the user click where the replay should start. */
   startReplayPick() {
+    if (this.replay && this.hooks.onBeforeReplayRestart?.(this) === false) return false;
     this.priceAxisActions?.close();
     this.shiftMeasure.cancel();
     this.barInspector?.cancel();
@@ -2680,6 +2800,78 @@ export class ChartView {
     this.startReplay(i);
   }
 
+  /** Loads a reusable minute window for precise Replay Trading while coarse candles stay visual. */
+  fetchReplayExecution(from) {
+    const r = this.replay;
+    const f = this.feed;
+    const symbol = this.state.symbol;
+    if (!r || this.tf.id === '1m' || !f?.loadReplayExecution || !Number.isFinite(from)) return;
+
+    const key = f.replayExecutionKey || symbol;
+    const request = {};
+    r.execKey = key;
+    r.execBars = [];
+    r.execMore = false;
+    r.execLoading = true;
+    r.execRequest = request;
+
+    f.loadReplayExecution(from, 10000)
+      .then((w) => {
+        if (this.replay !== r || this.state.symbol !== symbol || r.execRequest !== request) return;
+        r.execBars = w?.bars || [];
+        r.execMore = !!w?.more;
+      })
+      .catch(() => {
+        if (this.replay === r && r.execRequest === request) {
+          r.execBars = [];
+          r.execMore = false;
+        }
+      })
+      .finally(() => {
+        if (this.replay === r && r.execRequest === request) {
+          r.execRequest = null;
+          r.execLoading = false;
+          this.syncReplayBar();
+        }
+      });
+  }
+
+  ensureReplayExecution() {
+    const r = this.replay;
+    const f = this.feed;
+    if (!r || this.tf.id === '1m' || !f?.loadReplayExecution) return;
+    const key = f.replayExecutionKey || this.state.symbol;
+    if (r.execKey === key && (r.execBars?.length || r.execLoading)) return;
+    this.fetchReplayExecution(r.clock);
+  }
+
+  /**
+   * Minute bars covering (from, to]. null means use the visible candle as a safe fallback;
+   * undefined means minute data is still loading; callers may fall back instead of blocking Replay.
+   */
+  replayExecutionBars(from, to) {
+    const r = this.replay;
+    const f = this.feed;
+    if (!r || this.tf.id === '1m' || !f?.loadReplayExecution) return null;
+    const key = f.replayExecutionKey || this.state.symbol;
+    if (r.execKey !== key) { this.ensureReplayExecution(); return r.execLoading ? undefined : null; }
+    if (r.execLoading) return undefined;
+    if (!r.execBars?.length) return null;
+
+    const out = [];
+    let lastEnd = -Infinity;
+    for (const b of r.execBars) {
+      const start = Number.isFinite(b.utcTime) ? b.utcTime : this.barUtc(b);
+      const end = start + 60;
+      if (end <= from + 1) continue;
+      if (start >= to - 1) break;
+      if (end <= to + 1) { out.push(b); lastEnd = end; }
+    }
+    if (lastEnd >= to - 1) return out;
+    if (r.execMore) { this.fetchReplayExecution(from); return undefined; }
+    return null;
+  }
+
   /** Replays from candle i: candles after it are hidden until played. */
   startReplay(i, all = this.replay?.all || this.bars) {
     if (!all.length) return;
@@ -2688,7 +2880,10 @@ export class ChartView {
     this.replayPick = false;
     this.q('.rp-banner').hidden = true;
     this.q('.rp-pick').hidden = true;
-    this.replay = { all, idx: i, playing: false, speed, timer: null, clock: 0, date: null, noData: false };
+    this.replay = {
+      all, idx: i, playing: false, speed, timer: null,
+      clock: 0, date: null, noData: false, symbol: this.state.symbol, price: null, priceTime: null,
+    };
     this.setExtended(null);
     this.bars = all.slice(0, i + 1);
     const range = this.chart.timeScale().getVisibleLogicalRange();
@@ -2696,6 +2891,8 @@ export class ChartView {
     this.renderAll(false, true);
     this.chart.timeScale().setVisibleLogicalRange({ from: i - width * 0.8, to: i + width * 0.2 });
     this.replay.clock = this.replayClock();
+    this.replay.price = this.lastBar?.close;
+    this.replay.priceTime = this.replayBarEnd(this.lastBar) ?? this.replay.clock;
     this.replay.date = this.replayDateOf(all[i]);
     this.tradingHud.onReplayStart();
     this.q('.replay-bar').hidden = false;
@@ -2709,6 +2906,7 @@ export class ChartView {
   replayStep() {
     const r = this.replay;
     if (!r || r.noData || this.replayPick || !this.feed) return false;
+    if (this.hooks.onBeforeReplayAdvance?.(this) === false) return false;
     if (r.more && r.all.length - r.idx < replayTopUpBars(this.tf)) this.topUpReplay();
     if (r.idx >= r.all.length - 1) {
       if (r.more) return true; // the next window is on its way: wait for it
@@ -2718,12 +2916,22 @@ export class ChartView {
     }
     r.idx++;
     const bar = r.all[r.idx];
+    const bridge = r.bridgeStep?.index === r.idx ? r.bridgeStep : null;
     this.bars.push(bar);
     this.markDirty(this.bars.length - 1);
-    r.clock = this.replayClock();
+    r.clock = bridge ? bridge.targetEnd : this.replayClock();
+    r.price = bar?.close;
+    r.priceTime = this.replayBarEnd(bar) ?? r.clock;
     r.date = this.replayDateOf(bar);
+    if (bridge) {
+      this.hooks.onReplay?.(this, 'bridge', bridge);
+      r.bridgeSource = null;
+      r.bridgeStep = null;
+    } else {
+      r.bridgeSource = null;
+      this.hooks.onReplay?.(this, 'bar', bar);
+    }
     this.syncReplayBar();
-    this.hooks.onReplay?.(this, 'bar', bar);
     return true;
   }
 
@@ -2732,6 +2940,7 @@ export class ChartView {
   playReplay() {
     const r = this.replay;
     if (!r || r.playing || this.replayPick || !this.feed) return;
+    if (this.hooks.onBeforeReplayAdvance?.(this) === false) return;
     if (r.idx >= r.all.length - 1 && !r.more) { this.hooks.onReplay?.(this, 'end'); return; }
     r.playing = true;
     r.timer = setInterval(() => { if (!this.replayStep()) this.pauseReplay(); }, 1000 / r.speed);
@@ -2804,9 +3013,15 @@ export class ChartView {
     r.all = bars;
     r.clock = clock;
     r.date = date;
+    r.symbol = this.state.symbol;
     r.noData = i < 0;
     r.idx = i;
+    r.bridgeStep = i < 0 ? null : this.replayBridgeStep(r, i + 1, clock);
     this.bars = i < 0 ? [] : bars.slice(0, i + 1);
+    // Manual trade price and time always come from the same visible replay candle.
+    // The global replay clock may be later after a timeframe switch; never mix the two.
+    r.price = this.lastBar?.close ?? null;
+    r.priceTime = this.replayBarEnd(this.lastBar) ?? null;
     this.q('.replay-bar').hidden = false;
 
     if (i < 0) this.hooks.onReplay?.(this, 'notice', t('chart.replay.tooFarBack'));
@@ -2823,7 +3038,7 @@ export class ChartView {
 
   // --- paper trading: lines, markers and the quick-trade buttons -------------------
   /**
-   * lines: [{ id, price, color, title, style: 'solid'|'dashed', drag }] — the position, its stop loss
+   * lines: [{ id, price, color, title, style: 'solid'|'dashed'|'large-dashed', drag }] — the position, its stop loss
    * and take profit, and working orders. Draggable lines report the new price via onPaperDrag.
    */
   setPaperLines(lines) {
@@ -2842,12 +3057,19 @@ export class ChartView {
 
   applyPaperLines() {
     if (!this.main) return;
+    if (!this.paperLinesVisible) {
+      for (const x of this.paperLines.values()) {
+        if (x.line) { try { this.main.removePriceLine(x.line); } catch { /* gone */ } x.line = null; }
+      }
+      return;
+    }
     for (const [id, x] of this.paperLines) {
       if (this.drag?.id === id) continue; // being dragged
       const { price, color, title, style } = x.spec;
       const opts = {
         price, color, title, lineWidth: style === 'solid' ? 2 : 1, axisLabelVisible: true,
-        lineStyle: style === 'solid' ? LWC.LineStyle.Solid : LWC.LineStyle.Dashed,
+        lineStyle: style === 'solid' ? LWC.LineStyle.Solid
+          : style === 'large-dashed' ? LWC.LineStyle.LargeDashed : LWC.LineStyle.Dashed,
       };
       if (x.line) x.line.applyOptions(opts);
       else x.line = this.main.createPriceLine(opts);
@@ -2905,40 +3127,155 @@ export class ChartView {
     this.applyPaperMarkers();
   }
 
+  /** Replay fills belong to the candle whose real UTC interval closes on that fill: start < t <= end. */
+  replayFillBarIndex(utc) {
+    let lo = 0, hi = this.bars.length - 1, found = -1;
+    while (lo <= hi) {
+      const mid = (lo + hi) >> 1;
+      const end = this.replayBarEnd(this.bars[mid]);
+      if (!Number.isFinite(end) || end < utc - 1) lo = mid + 1;
+      else { found = mid; hi = mid - 1; }
+    }
+    if (found < 0) return -1;
+    const start = this.barUtc(this.bars[found]);
+    const end = this.replayBarEnd(this.bars[found]);
+    return Number.isFinite(start) && Number.isFinite(end) && start < utc + 1 && utc <= end + 1 ? found : -1;
+  }
+
   applyPaperMarkers() {
     if (!this.main) return;
     if (!this.paperFills.length && !this.paperMarkers) return;
-    if (!this.paperMarkers) this.paperMarkers = LWC.createSeriesMarkers(this.main, []);
+    if (!this.paperMarkers) this.paperMarkers = LWC.createSeriesMarkers(this.main, [], { zOrder: 'top' });
     const tz = this.meta.tzOffset || 0;
     const markers = [];
     for (const f of this.paperFills) {
       if (f.time == null) continue;
-      const i = this.indexAtOrBefore(f.time + tz);
+      const i = this.replay ? this.replayFillBarIndex(f.time) : this.indexAtOrBefore(f.time + tz);
       if (i < 0) continue;
       const buy = f.side === 'buy';
       markers.push({
         time: this.bars[i].time, position: buy ? 'belowBar' : 'aboveBar', shape: buy ? 'arrowUp' : 'arrowDown',
-        color: buy ? '#4FA3F7' : '#EC5246', text: t(buy ? 'chart.fillBuy' : 'chart.fillSell', { qty: +f.qty.toPrecision(6) }),
+        color: buy ? '#2EBD85' : '#EC5246', text: '', size: 1,
       });
     }
     markers.sort((a, b) => a.time - b.time);
     this.paperMarkers.setMarkers(markers);
   }
 
-  /** Buy / sell buttons on the chart (shown while trading or replaying). */
-  setQuickTrade(on, qty) {
+  quickRiskValues() {
+    return {
+      riskPct: Number(this.q('.qt-risk').value),
+      slPct: Number(this.q('.qt-sl-pct').value),
+    };
+  }
+
+  quickNewTargetValues() {
+    return {
+      targetPct: Number(this.q('.qt-new-target-pct').value),
+      exitPct: Number(this.q('.qt-new-target-exit').value),
+    };
+  }
+
+  quickTargetValues(row) {
+    return {
+      targetPct: Number(row.querySelector('.qt-target-pct').value),
+      exitPct: Number(row.querySelector('.qt-target-exit').value),
+    };
+  }
+
+  defaultQuickTradePosition(bar) {
+    return { x: Math.max(8, (this.el.clientWidth - bar.width) / 2), y: 42 };
+  }
+
+  placeQuickTrade() { this.quickTradeFloat?.place(); }
+
+  syncPaperLinesButton() {
+    const b = this.q('[data-qt-levels]');
+    if (!b) return;
+    b.hidden = this.paperLines.size === 0;
+    b.innerHTML = this.paperLinesVisible ? ICON_EYE : ICON_EYE_OFF;
+    b.setAttribute('aria-pressed', String(this.paperLinesVisible));
+    b.title = t(this.paperLinesVisible ? 'trade.quick.hideLevels' : 'trade.quick.showLevels');
+    b.setAttribute('aria-label', b.title);
+  }
+
+  togglePaperLines() {
+    this.paperLinesVisible = !this.paperLinesVisible;
+    this.syncPaperLinesButton();
+    this.applyPaperLines();
+  }
+
+  /** Legacy Buy/Sell controls outside Replay; a compact swing-trading manager while replaying. */
+  setQuickTrade(on, qty, replayModel = null) {
     const el = this.q('.qt');
     el.hidden = !on || this.replayPick;
     this.el.classList.toggle('qt-on', !el.hidden);
+    const basic = this.q('.qt-basic');
+    const replay = this.q('.qt-replay');
+    basic.hidden = !!replayModel;
+    replay.hidden = !replayModel;
+
     const input = this.q('.qt-qty');
     if (qty != null && document.activeElement !== input) input.value = qty;
-    if (on) this.updateQuickTrade();
+
+    if (replayModel) {
+      const entry = this.q('.qt-entry');
+      const pos = this.q('.qt-position');
+      entry.hidden = !!replayModel.position;
+      pos.hidden = !replayModel.position;
+      if (replayModel.position) {
+        const model = replayModel.position;
+        this.q('.qt-pos-label').textContent = model.label;
+        const pnl = this.q('.qt-pos-pnl');
+        pnl.textContent = model.pnl;
+        pnl.className = 'qt-pos-pnl ' + (model.pnlClass || '');
+        const foreign = !!model.foreign;
+        this.q('.qt-stop-field').hidden = foreign;
+        for (const b of this.el.querySelectorAll('[data-qt-close]')) b.hidden = foreign;
+        this.q('.qt-targets').hidden = foreign;
+        if (!foreign) {
+          const stop = this.q('.qt-stop-pct');
+          if (document.activeElement !== stop) stop.value = Number.isFinite(model.stopPct) ? Number(model.stopPct.toFixed(2)) : '';
+          const newTarget = this.q('.qt-new-target-pct');
+          if (!newTarget.value && Number.isFinite(model.stopPct)) newTarget.value = String(Number(Math.abs(model.stopPct).toFixed(2)));
+          const rows = [...this.el.querySelectorAll('[data-qt-target-row]')];
+          rows.forEach((row, i) => {
+            const target = model.targets?.[i];
+            row.hidden = !target;
+            row.dataset.id = target?.id || '';
+            if (!target) return;
+            const pct = row.querySelector('.qt-target-pct'), exit = row.querySelector('.qt-target-exit');
+            if (document.activeElement !== pct) pct.value = Number(target.targetPct.toFixed(1));
+            if (document.activeElement !== exit) exit.value = Number(target.exitPct.toFixed(1));
+            row.querySelector('.qt-target-qty').textContent = t('trade.quick.shares', { qty: target.qty });
+          });
+          this.q('.qt-target-add-row').hidden = !model.canAddTarget;
+        }
+      } else {
+        this.q('.qt-stop-field').hidden = false;
+        this.q('.qt-targets').hidden = false;
+        this.q('.qt-new-target-pct').value = '';
+        for (const b of this.el.querySelectorAll('[data-qt-close]')) b.hidden = false;
+        const risk = this.q('.qt-risk'), sl = this.q('.qt-sl-pct');
+        if (document.activeElement !== risk) risk.value = replayModel.riskPct ?? '';
+        if (document.activeElement !== sl) sl.value = replayModel.slPct ?? '';
+        this.q('.qt-risk-qty').textContent = replayModel.qty > 0 ? replayModel.qty : '—';
+        this.q('[data-qt-risk-buy]').disabled = !!replayModel.disabled;
+      }
+    }
+    this.quickTradePrice = replayModel?.price ?? null;
+    this.syncPaperLinesButton();
+    if (on) {
+      this.updateQuickTrade();
+      requestAnimationFrame(() => this.placeQuickTrade());
+    }
   }
 
   updateQuickTrade() {
     const el = this.q('.qt');
     if (el.hidden) return;
-    const px = this.lastBar ? this.formatPrice(this.lastBar.close) : '—';
+    const value = Number.isFinite(this.quickTradePrice) ? this.quickTradePrice : this.lastBar?.close;
+    const px = Number.isFinite(value) ? this.formatPrice(value) : '—';
     el.querySelectorAll('.qt-px').forEach((b) => { b.textContent = px; });
   }
 

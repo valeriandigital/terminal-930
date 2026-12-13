@@ -769,6 +769,24 @@ class YahooFeed {
   }
 
   /** A replay far back: chart bars from `from` on (see BinanceFeed.loadWindow). */
+  /**
+   * Minute bars for precise Replay Trading execution. This reads the same local history store as
+   * the visible chart; coarse chart timeframes remain presentation only.
+   */
+  get replayExecutionKey() { return `YAHOO:${this.ticker}|${this.ext ? 1 : 0}|${this.night ? 1 : 0}`; }
+
+  async loadReplayExecution(utcFrom, count = 10000) {
+    if (!this.server || !(await historyReady()) || !Number.isFinite(utcFrom)) return null;
+    const r = await yahooOlder(`YAHOO:${this.ticker}`, '1m', null, {
+      prepost: this.ext,
+      overnight: this.night,
+      utcFrom,
+      count: Math.min(50000, Math.max(1, count)),
+      forward: true,
+    });
+    return { bars: r.bars || [], more: r.more ?? false };
+  }
+
   async loadWindow(from, count = null) {
     if (!this.server || !this.history) return null;
     count ??= replayWindowBars(this.tf);
