@@ -638,10 +638,22 @@ async function handleHistory(url, req, res) {
     if (route === 'older') { // Yahoo charts: ready to show
       const [src, ticker] = String(p.get('symbol') || '').split(':');
       if (src !== 'YAHOO' || !ticker) return sendPrivate(res, 400, { error: 'symbol required' });
-      return sendPrivate(res, 200, await yahooOlder({
-        symbol: ticker, tf: p.get('tf') || '1D', prepost: p.get('prepost') === '1',
-        overnight: p.get('overnight') === '1', before, count, from, utcFrom, forward,
-      }));
+      const controller = new AbortController();
+      const onClose = () => {
+        if (!res.writableEnded && !controller.signal.aborted) controller.abort(new Error('Chart history request closed'));
+      };
+      res.once('close', onClose);
+      try {
+        const body = await yahooOlder({
+          symbol: ticker, tf: p.get('tf') || '1D', prepost: p.get('prepost') === '1',
+          overnight: p.get('overnight') === '1', before, count, from, utcFrom, forward,
+          signal: controller.signal,
+        });
+        if (controller.signal.aborted || res.destroyed) return;
+        return sendPrivate(res, 200, body);
+      } finally {
+        res.off('close', onClose);
+      }
     }
     return sendPrivate(res, 404, { error: 'Not found' });
   } catch (e) {
