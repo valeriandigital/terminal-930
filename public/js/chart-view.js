@@ -2202,9 +2202,9 @@ export class ChartView {
         : null;
       let replayHistoryFrom = this.replay ? replayChartTime - 300 * tf.sec : null;
       const regularOpen = this.meta?.regularSessionOpen;
-      if (this.replay && tf.sec <= 3600 && Number.isFinite(replayChartTime) && Number.isFinite(regularOpen)) {
-        const open = Math.floor(replayChartTime / DAY) * DAY + regularOpen;
-        if (replayChartTime >= open) replayHistoryFrom = Math.min(replayHistoryFrom, open);
+      const replayDay = this.replay?.date ? Date.parse(`${this.replay.date}T00:00:00Z`) / 1000 : NaN;
+      if (this.replay && tf.sec <= 3600 && Number.isFinite(replayDay) && Number.isFinite(regularOpen)) {
+        replayHistoryFrom = Math.min(replayHistoryFrom, replayDay + regularOpen);
       }
       if (this.replay && bars.length && f.loadWindow && this.replayBarEnd(bars[0]) > this.replay.clock) {
         // Replaying far back: keep normal context and, on intraday stock charts, the regular-session open.
