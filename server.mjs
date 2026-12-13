@@ -972,6 +972,8 @@ async function stableReplayUniverse() {
 }
 
 function scheduleReplayPrefetch(day, mode, resolution) {
+  // A full-market 1m session is intentionally on-demand; prefetching it is too expensive.
+  if (mode === 'intraday' && resolution === '1m') return;
   const seq = ++replayPrefetchSeq;
   const timer = setTimeout(async () => {
     if (seq !== replayPrefetchSeq || !history) return;
@@ -998,7 +1000,6 @@ async function screenerReplay({ mode, date = null, at = null, resolution = '5m' 
   if (hit) {
     replayScreenerCache.delete(point.key);
     replayScreenerCache.set(point.key, hit);
-    scheduleReplayPrefetch(day, mode, resolution);
     return hit;
   }
   if (replayScreenerJobs.has(point.key)) return replayScreenerJobs.get(point.key);
@@ -1034,7 +1035,6 @@ async function screenerReplay({ mode, date = null, at = null, resolution = '5m' 
       rows: built.rows,
     }));
     cacheReplayScreener(point.key, body);
-    scheduleReplayPrefetch(day, mode, resolution);
     return body;
   })().finally(() => replayScreenerJobs.delete(point.key));
 
@@ -1667,8 +1667,14 @@ async function handleApi(url, req, res) {
         return sendJson(res, 400, { error: 'bad replay mode' });
       }
       const body = await screenerReplay(query);
+      // The panel may have been closed or superseded while a cold whole-market scan was running.
+      // Do not write to a dead response or start speculative work for a client that is gone.
+      if (req.destroyed || res.destroyed) return;
       res.writeHead(200, { 'Content-Type': MIME['.json'], 'Content-Encoding': 'gzip', 'Cache-Control': 'no-store', ...CORS });
-      return res.end(body);
+      res.end(body);
+      const replayDay = query.mode === 'eod' ? query.date : dayInZone(query.at, 'America/New_York');
+      scheduleReplayPrefetch(replayDay, query.mode, query.resolution || '5m');
+      return;
     }
     if (url.pathname === '/api/screener') {
       const market = p.get('market') || 'us';
