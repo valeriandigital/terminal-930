@@ -1821,7 +1821,7 @@ export class ChartView {
     const id = tfIdOf(tf);
     if (!id || id === this.state.tf) return;
     const view = this.replay ? null : this.timeframeView();
-    if (this.replay) {
+    if (this.replay && !this.replay.linked) {
       this.replay.bridgeSource = this.captureReplayBridge(tfById(id));
       this.replay.bridgeStep = null;
     }
@@ -2670,6 +2670,68 @@ export class ChartView {
     return lag >= 0 && lag < this.tf.sec ? visible : clock;
   }
 
+  /** Follows another chart's replay clock without creating a second trading session. */
+  followReplay(clock, date = null) {
+    clock = Number(clock);
+    if (!Number.isFinite(clock) || clock <= 0 || (this.replay && !this.replay.linked)) return false;
+    if (!this.replay) {
+      this.replay = {
+        all: [], idx: -1, playing: false, speed: 1, timer: null,
+        clock, date, noData: false, symbol: this.state.symbol, price: null, priceTime: null, linked: true,
+      };
+      this.setExtended(null);
+      this.bars = [];
+      this.renderAll(false, true);
+      this.q('.replay-bar').hidden = true;
+      this.load();
+      return true;
+    }
+    this.replay.clock = clock;
+    this.replay.date = date;
+    if (this.replay.all.length) this.syncLinkedReplay();
+    return true;
+  }
+
+  /** Applies the leader clock to bars already loaded by the normal Replay feed. */
+  syncLinkedReplay() {
+    const r = this.replay;
+    if (!r?.linked || !r.all.length) return false;
+    let i = Math.max(-1, Math.min(r.idx, r.all.length - 1));
+    while (i + 1 < r.all.length && this.replayBarEnd(r.all[i + 1]) <= r.clock + 1) i++;
+    while (i >= 0 && this.replayBarEnd(r.all[i]) > r.clock + 1) i--;
+
+    const old = r.idx;
+    r.idx = i;
+    r.noData = i < 0;
+    r.symbol = this.state.symbol;
+    if (i > old && this.bars.length === old + 1) {
+      const from = this.bars.length;
+      this.bars.push(...r.all.slice(old + 1, i + 1));
+      if (this.bars.length > from) this.markDirty(from);
+    } else if (i !== old || this.bars.length !== Math.max(0, i + 1)) {
+      this.bars = i < 0 ? [] : r.all.slice(0, i + 1);
+      this.renderAll(false, true);
+    }
+    r.price = this.lastBar?.close ?? null;
+    r.priceTime = this.replayBarEnd(this.lastBar) ?? null;
+    if (r.more && r.all.length - i < replayTopUpBars(this.tf)) this.topUpReplay();
+    this.syncReplayBar();
+    this.setStatus('replay');
+    return true;
+  }
+
+  /** Leaves only a linked follower replay; the leader uses the normal stopReplay path. */
+  stopReplayFollow() {
+    const r = this.replay;
+    if (!r?.linked) return false;
+    clearInterval(r.timer);
+    this.replay = null;
+    this.endReplayBarDrag();
+    this.q('.replay-bar').hidden = true;
+    this.load();
+    return true;
+  }
+
   /** Lets the user choose a replay start; an active replay never reveals its hidden future. */
   startReplayPick() {
     if (this.replay && this.hooks.onBeforeReplayRestart?.(this) === false) return false;
@@ -2790,10 +2852,13 @@ export class ChartView {
         if (this.replay !== r || this.feed !== f || !w) return;
         r.all = r.all.concat(w.bars.filter((b) => b.time > last));
         r.more = w.more && w.bars.length > 0;
-        this.syncReplayBar();
+        if (!r.linked) this.syncReplayBar();
       })
       .catch(() => { r.more = false; })
-      .finally(() => { r.fetching = false; });
+      .finally(() => {
+        r.fetching = false;
+        if (this.replay === r && r.linked) this.syncLinkedReplay();
+      });
   }
 
   /** Starts a replay at the bar at or before target, or at the oldest one (saying so) when it's further back. */
@@ -3028,7 +3093,7 @@ export class ChartView {
     // The global replay clock may be later after a timeframe switch; never mix the two.
     r.price = this.lastBar?.close ?? null;
     r.priceTime = this.replayBarEnd(this.lastBar) ?? null;
-    this.q('.replay-bar').hidden = false;
+    this.q('.replay-bar').hidden = !!r.linked;
 
     if (i < 0) this.hooks.onReplay?.(this, 'notice', t('chart.replay.tooFarBack'));
 
