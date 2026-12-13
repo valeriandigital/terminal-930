@@ -2753,7 +2753,10 @@ export class ChartView {
     r.priceTime = this.replayBarEnd(this.lastBar) ?? null;
     if (r.more && r.all.length - i < replayTopUpBars(this.tf)) this.topUpReplay();
     this.setStatus('replay');
-    if (redrawn) this.hooks.onUpdate?.(this);
+    if (redrawn) {
+      this.tradingHud.updateLive();
+      this.hooks.onUpdate?.(this);
+    }
     return true;
   }
 
