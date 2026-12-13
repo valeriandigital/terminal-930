@@ -2239,7 +2239,7 @@ export class ChartView {
       this.renderAll(true);
       if (timeframeView && !this.replay) this.positionTimeframeView(timeframeView);
       this.updateTitle();
-      this.tradingHud.load();
+      if (this.bars.length) this.tradingHud.load(); else this.tradingHud.clear();
       this.applyAlertLines();
       this.setExtended(null); // a new symbol starts without an extended-hours price
       for (const e of this.compareEntries.values()) this.loadCompare(e);
