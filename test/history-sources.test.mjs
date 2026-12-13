@@ -217,6 +217,47 @@ await ok('cold 1m replay loads only around the current point and later extends o
   assert.equal(minute[1].end, '2024-01-03T16:10:00.000Z', 'extension adds only the next 30 one-minute bars');
 });
 
+await ok('a newer point waits for the same in-flight intraday load and then extends its tail', async () => {
+  const asked = [];
+  let releaseFirstMinute;
+  let markFirstMinute;
+  const firstMinuteStarted = new Promise((resolve) => { markFirstMinute = resolve; });
+  const firstMinuteGate = new Promise((resolve) => { releaseFirstMinute = resolve; });
+  let minuteCalls = 0;
+  const loadBars = async (symbols, timeframe, start, end) => {
+    asked.push({ timeframe, start, end });
+    if (timeframe === '1Min' && ++minuteCalls === 1) {
+      markFirstMinute();
+      await firstMinuteGate;
+    }
+    const out = new Map();
+    const t = timeframe === '1Day' ? T(start.slice(0, 10) + 'T05:00:00Z') : T(start);
+    for (const symbol of symbols) out.set(symbol, [{ time: t, open: 10, high: 12, low: 9, close: 11, volume: 100 }]);
+    return out;
+  };
+  const cache = new ReplayScreenerData({ loadBars, batchSize: 200, concurrency: 1 });
+  const universe = [{ s: 'AAPL' }];
+  const keys = { keyId: 'k', secret: 's' };
+
+  await cache.load(universe, keys, '2024-01-03', { mode: 'eod' });
+  const first = cache.load(universe, keys, '2024-01-03', {
+    mode: 'intraday', at: T('2024-01-03T15:00:00Z'), resolution: '1m',
+  });
+  await firstMinuteStarted;
+  const newer = cache.load(universe, keys, '2024-01-03', {
+    mode: 'intraday', at: T('2024-01-03T15:40:00Z'), resolution: '1m',
+  });
+  releaseFirstMinute();
+  await Promise.all([first, newer]);
+
+  const minute = asked.filter((x) => x.timeframe === '1Min');
+  assert.equal(minute.length, 2, JSON.stringify(minute));
+  assert.equal(minute[0].start, '2024-01-03T14:30:00.000Z');
+  assert.equal(minute[0].end, '2024-01-03T15:30:00.000Z');
+  assert.equal(minute[1].start, '2024-01-03T15:30:00.000Z', 'the newer point extends instead of duplicating the cold request');
+  assert.equal(minute[1].end, '2024-01-03T16:10:00.000Z');
+});
+
 await ok('1m screener reuses the same day when a 5m chart advances its clock', async () => {
   const asked = [];
   const loadBars = async (symbols, timeframe, start) => {
