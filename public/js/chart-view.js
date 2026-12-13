@@ -2530,6 +2530,20 @@ export class ChartView {
     return this.replayBarEnd(this.lastBar) ?? this.replay?.clock ?? 0;
   }
 
+  /**
+   * Clock exposed to market-wide replay consumers such as Screener.
+   * After switching to a coarser timeframe the preserved internal clock can sit inside the next
+   * candle (10:03 while 5m visibly ends at 10:00). Snap only that sub-bar remainder back.
+   * A real missing/halted bar is at least one full timeframe behind and must not move market time.
+   */
+  replaySnapshotClock() {
+    const clock = Number(this.replay?.clock);
+    if (!Number.isFinite(clock)) return 0;
+    const visible = this.replayBarEnd(this.lastBar);
+    const lag = Number.isFinite(visible) ? clock - visible : Infinity;
+    return lag >= 0 && lag < this.tf.sec ? visible : clock;
+  }
+
   /** Shows every loaded candle and lets the user click where the replay should start. */
   startReplayPick() {
     this.priceAxisActions?.close();
