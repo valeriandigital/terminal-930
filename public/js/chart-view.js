@@ -2710,7 +2710,8 @@ export class ChartView {
     const lastDate = this.replayDateOf(this.replay.all[this.replay.all.length - 1]);
     const outsideWindow = date && ((firstDate && date < firstDate) || (lastDate && date > lastDate));
     const movedEmptyDate = !this.replay.all.length && previousDate && date && previousDate !== date;
-    if (outsideWindow || movedEmptyDate) {
+    const restartEmpty = reposition && !this.replay.all.length;
+    if (outsideWindow || movedEmptyDate || restartEmpty) {
       this.replay.all = [];
       this.replay.idx = -1;
       this.replay.noData = true;
