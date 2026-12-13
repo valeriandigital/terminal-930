@@ -178,11 +178,21 @@ export class Screener {
   showLoadStatus(request) {
     this.stopLoadStatus();
     const paint = () => {
-      if (this.request !== request || !this.isOpen || !this.data) return;
-      const status = this.body.querySelector('.sc-updated');
-      if (!status) return;
+      if (this.request !== request || !this.isOpen) return;
       const seconds = Math.max(0, Math.floor((Date.now() - request.started) / 1000));
-      status.textContent = `${t('sc.scanning')}${seconds ? ` · ${seconds}s` : ''}`;
+      const point = this.replayPoint;
+      const target = point
+        ? point.mode === 'intraday'
+          ? `${this.replayResolution} · ${point.date} · ${instantText(point.at * 1000, 'America/New_York', locale)}`
+          : point.date
+        : '';
+      if (this.data) {
+        const status = this.body.querySelector('.sc-updated');
+        if (status) status.textContent = [t('sc.scanning'), target, seconds ? `${seconds}s` : ''].filter(Boolean).join(' · ');
+      } else {
+        const status = this.body.querySelector('.st-empty span');
+        if (status) status.textContent = [t('sc.scanningBody'), target, seconds ? `${seconds}s` : ''].filter(Boolean).join(' · ');
+      }
     };
     paint();
     this.loadStatusTimer = setInterval(paint, 1000);
@@ -348,7 +358,7 @@ export class Screener {
     this.request = request;
 
     if (!this.data) this.showScanning();
-    else this.showLoadStatus(request);
+    this.showLoadStatus(request);
 
     const timeout = setTimeout(() => {
       if (this.request !== request) return;
