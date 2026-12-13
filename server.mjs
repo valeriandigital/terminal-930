@@ -30,7 +30,7 @@ import { offsetAt } from './lib/tz.mjs';
 import { History, ALPACA_NIGHT } from './lib/history.mjs';
 import { CryptocapStore } from './lib/cryptocap.mjs';
 import { monthOf } from './lib/history-store.mjs';
-import { alpacaSymbol, alpacaBars, inUsSession, isUsOvernight, isBinanceProvider, withOvernightBars } from './lib/history-sources.mjs';
+import { alpacaSymbol, alpacaBars, nyOffset, inUsSession, isUsOvernight, isBinanceProvider, withOvernightBars } from './lib/history-sources.mjs';
 import os from 'node:os';
 
 // The app's version (package.json), reported by /api/health for the desktop app's update notice.
