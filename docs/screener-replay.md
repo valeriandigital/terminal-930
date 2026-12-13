@@ -6,7 +6,7 @@ Historical screener replay reuses the existing Screener UI and follows Market Re
 
 - A daily chart uses an EOD snapshot including the selected replay candle (that session is already fully visible). No intraday market data is fetched.
 - An intraday chart uses the replay clock and the Screener Replay resolution selected in the panel.
-- The panel exposes `5m` (default) and `1m`. The selection affects only the whole-market screener, not the chart timeframe.
+- The panel exposes `5m` (default) and `1m`. The selection affects only the whole-market screener, not the chart timeframe, and is persisted locally until the user changes it.
 
 The 5-minute mode stays on the prior EOD state until the first complete 5-minute bar, then updates at 09:35, 09:40, 09:45, etc. The 1-minute mode updates on every completed regular-session minute.
 
@@ -33,11 +33,19 @@ Intraday cache is keyed by `date + resolution`:
 
 Only the selected resolution is fetched. There is no mixed “first five minutes at 1m, then 5m” path.
 
-After a snapshot settles, the next session is prefetched at background priority. EOD mode prefetches daily data only. Intraday mode prefetches only its selected resolution. If the user moves elsewhere, irrelevant background intraday jobs are aborted. If the user moves into the day already being prefetched, that same job is promoted instead of duplicated.
+After a 5m snapshot settles, the next session may be prefetched at background priority. EOD mode prefetches daily data only. A full-market 1m session is deliberately on-demand: the next 1m day is never prefetched because it roughly doubles the heaviest bandwidth/RAM workload. If the user moves elsewhere, irrelevant background intraday jobs are aborted. If the user moves into a 5m day already being prefetched, that same job is promoted instead of duplicated.
 
 ## Request priority
 
-The shared Alpaca limiter reserves capacity for foreground work. Whole-market background prefetch also runs at concurrency 1, so it cannot fan out like an active request.
+The shared Alpaca limiter reserves capacity for foreground work. Whole-market background prefetch also runs at concurrency 1, and quiet per-chart History prefetches use the same background priority instead of competing as foreground requests. Alpaca 429 responses are retried only for a bounded period; they cannot leave a replay request waiting forever.
+
+## UI and request lifecycle
+
+The panel fetches data only while it is open. Closing it aborts the browser request, and replay steps while it is closed do not start new screener scans. When the replay point or resolution changes, an obsolete browser request is cancelled immediately instead of blocking the newest request.
+
+Once a replay table is visible, moving to the next 1m/5m bucket keeps that table on screen until the replacement snapshot arrives. The status line shows that a scan is in progress, so replay stepping does not flash the full-panel “Scanning…” placeholder. A client request also has a finite timeout instead of waiting indefinitely.
+
+Replay snapshots already loaded for the exact point are reused without another network request.
 
 ## Replay clock
 
