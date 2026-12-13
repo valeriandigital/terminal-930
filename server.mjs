@@ -951,6 +951,7 @@ const replayScreenerJobs = new Map();
 const replayScreenerData = new ReplayScreenerData();
 let replayScreenerUniverse = null;
 let replayScreenerUniverseJob = null;
+let replayScreenerSeq = 0;
 
 function cacheReplayScreener(key, body) {
   if (replayScreenerCache.has(key)) replayScreenerCache.delete(key);
@@ -975,6 +976,7 @@ async function screenerReplay({ mode, date = null, at = null, resolution = '5m' 
   const point = mode === 'eod'
     ? { key: `${day}:eod`, at: null, granularity: 'eod' }
     : replayPoint(day, at, resolution);
+  const seq = ++replayScreenerSeq;
 
   const hit = replayScreenerCache.get(point.key);
   if (hit) {
@@ -982,9 +984,17 @@ async function screenerReplay({ mode, date = null, at = null, resolution = '5m' 
     replayScreenerCache.set(point.key, hit);
     return hit;
   }
-  if (replayScreenerJobs.has(point.key)) return replayScreenerJobs.get(point.key);
 
-  const job = (async () => {
+  const pending = replayScreenerJobs.get(point.key);
+  if (pending) {
+    // The newest request for the same bucket owns this shared job. Older callers may have closed,
+    // but the work is still exactly what the newest caller needs.
+    pending.seq = seq;
+    return pending.promise;
+  }
+
+  const job = { seq, promise: null };
+  job.promise = (async () => {
     if (!history) throw Object.assign(new Error('Downloaded history is required for screener replay'), { status: 409 });
     await history.ready;
     const keys = history.settings.alpaca;
@@ -992,6 +1002,13 @@ async function screenerReplay({ mode, date = null, at = null, resolution = '5m' 
 
     const universe = await stableReplayUniverse();
     const data = await replayScreenerData.load(universe, keys, day, { mode, at, resolution });
+
+    // Rapid replay stepping can leave several old HTTP handlers waiting on the same day load.
+    // Only the newest point should spend CPU rebuilding ~3,000 rows and gzipping the result.
+    if (job.seq !== replayScreenerSeq) {
+      throw Object.assign(new Error('Superseded replay snapshot'), { code: 'replay-superseded' });
+    }
+
     const built = buildReplayScreener(universe, data.dailyBars, data.point.at ?? data.before, {
       before: data.before,
       intraday: data.intraday,
@@ -1016,10 +1033,12 @@ async function screenerReplay({ mode, date = null, at = null, resolution = '5m' 
     }));
     cacheReplayScreener(point.key, body);
     return body;
-  })().finally(() => replayScreenerJobs.delete(point.key));
+  })().finally(() => {
+    if (replayScreenerJobs.get(point.key) === job) replayScreenerJobs.delete(point.key);
+  });
 
   replayScreenerJobs.set(point.key, job);
-  return job;
+  return job.promise;
 }
 
 const screenerCache = new Map(); // market -> { t, body }
@@ -1793,6 +1812,7 @@ export function startServer({ port = PORT, host = HOST, dataDir = null } = {}) {
   replayScreenerData.reset();
   replayScreenerUniverse = null;
   replayScreenerUniverseJob = null;
+  replayScreenerSeq++;
   if (dataDir && !cryptocap.file) cryptocap = new CryptocapStore({ dir: dataDir });
   if (dataDir && !history) history = new History({ dir: dataDir, sources: { yahoo: { first: async () => null, month: null } } });
   return new Promise((resolve, reject) => {
