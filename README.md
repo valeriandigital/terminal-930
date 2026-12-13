@@ -85,7 +85,7 @@ A free, open-source charting platform.
 - **Layouts:** 1 to 8 charts at once, in 20 arrangements (side by side, stacked, grids, one big chart with smaller ones), each with its own symbol, timeframe and indicators.
   - **Resizable:** drag the dividers between charts to resize them; double-click a divider to make that split equal again. Sizes are remembered for each layout.
 - **Working with several charts:**
-  - **Sync across charts** (Layout menu): symbol, timeframe and crosshair, including pop-out windows. Change one chart and the rest follow.
+  - **Sync across charts** (Layout menu): symbol, timeframe and crosshair, including pop-out windows. Replay can also link the historical clock across charts in the current layout: one chart owns Replay/trading controls while the others keep their own symbols and timeframes and follow the same moment.
   - Maximize any chart, or pop it out into its own window.
   - **Saved layouts** (Layout menu → Saved layouts): type a name to save every chart's symbol, timeframe, chart type and indicators, the arrangement, sync settings and divider sizes. Click a name to bring it all back; × deletes it. Drawings stay saved with each symbol, so they come back too.
 - **Price-axis quick actions:** hover the main price pane or its right scale and click **+** to open an alert at that price or place a horizontal drawing. The menu keeps the chosen price; horizontal lines use the normal drawing styles, saving and undo/redo. Indicator panes are excluded.
