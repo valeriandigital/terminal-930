@@ -35,9 +35,9 @@ Intraday cache is keyed by `date + resolution`:
 - `5m`: up to 3 sessions.
 - `1m`: up to 2 sessions because one-minute data is much heavier.
 
-A cold intraday request loads the complete regular session once. Every later replay point on the same date and Screener resolution is calculated from that cached session, so stepping backward/forward or changing the chart's intraday timeframe does not fetch more whole-market data. The selected Screener resolution is the only one fetched; chart timeframes such as 2m, 10m, 15m or 1h do not create Screener caches of their own.
+Before the first completed intraday bucket, Replay still shows the prior EOD state and does not fetch intraday market data. The first actual intraday snapshot loads the complete regular session once. Every later replay point on the same date and Screener resolution is calculated from that cached session, so stepping backward/forward or changing the chart's intraday timeframe does not fetch more whole-market data. The selected Screener resolution is the only one fetched; chart timeframes such as 2m, 10m, 15m or 1h do not create Screener caches of their own.
 
-Daily history and the selected intraday session are independent and start together on a cold intraday request. They still share the same Alpaca limiter, so provider pacing remains the single request-rate authority.
+Daily history and the selected intraday session are independent and start together when that first intraday snapshot is needed. They still share the same Alpaca limiter, so provider pacing remains the single request-rate authority.
 
 Whole-market replay data is on-demand only. There is no partial-session loader, next-date prefetch or detached background scan. Closing the panel cannot start more replay work. Recently loaded dates stay in the small intraday LRU above.
 
