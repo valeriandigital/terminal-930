@@ -845,8 +845,6 @@ export class ChartView {
     // within ~500 ms of the first, and dragging a drawing must not pan the chart.
     let down = null;
     this.chartEl.addEventListener('pointerdown', (e) => {
-      const focused = this.el.ownerDocument.activeElement;
-      if (focused && this.el.contains(focused) && !this.chartEl.contains(focused)) focused.blur?.();
       down = { x: e.clientX, y: e.clientY };
       this.dragged = false;
       if (e.button !== 0) return;
