@@ -145,6 +145,26 @@ await ok('replay screener resolution is explicit: 5m waits for 09:35, 1m updates
   assert.equal(one.at, T('2024-01-03T14:31:00Z'));
 });
 
+await ok('replay screener does not prefetch intraday data before the first completed bucket', async () => {
+  const asked = [];
+  const loadBars = async (symbols, timeframe) => {
+    asked.push(timeframe);
+    const out = new Map();
+    for (const symbol of symbols) out.set(symbol, []);
+    return out;
+  };
+  const cache = new ReplayScreenerData({ loadBars, batchSize: 200, concurrency: 1 });
+  const universe = [{ s: 'AAPL' }];
+  const keys = { keyId: 'k', secret: 's' };
+
+  await cache.load(universe, keys, '2024-01-03', {
+    mode: 'intraday', at: T('2024-01-03T14:32:00Z'), resolution: '5m',
+  });
+
+  assert.ok(asked.length >= 1);
+  assert.ok(asked.every((x) => x === '1Day'), asked.join(','));
+});
+
 await ok('replay screener fetches only the selected intraday resolution and reuses it inside the day', async () => {
   const asked = [];
   const loadBars = async (symbols, timeframe, start, end) => {
