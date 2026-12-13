@@ -147,8 +147,8 @@ await ok('replay screener resolution is explicit: 5m waits for 09:35, 1m updates
 
 await ok('replay screener fetches only the selected intraday resolution and reuses it inside the day', async () => {
   const asked = [];
-  const loadBars = async (symbols, timeframe, start) => {
-    asked.push({ symbols: [...symbols], timeframe, start });
+  const loadBars = async (symbols, timeframe, start, end) => {
+    asked.push({ symbols: [...symbols], timeframe, start, end });
     const out = new Map();
     const t = timeframe === '1Day'
       ? T(start.slice(0, 10) + 'T05:00:00Z')
@@ -166,6 +166,9 @@ await ok('replay screener fetches only the selected intraday resolution and reus
     mode: 'intraday', at: T('2024-01-03T15:00:00Z'), resolution: '5m',
   });
   assert.deepEqual([...new Set(asked.map((x) => x.timeframe))].sort(), ['1Day', '5Min']);
+  const five = asked.find((x) => x.timeframe === '5Min');
+  assert.equal(five.start, '2024-01-03T14:30:00.000Z');
+  assert.equal(five.end, '2024-01-03T21:00:00.000Z', 'the whole regular session is loaded once');
 
   const first = asked.length;
   await cache.load(universe, keys, '2024-01-03', {
@@ -177,85 +180,6 @@ await ok('replay screener fetches only the selected intraday resolution and reus
     mode: 'intraday', at: T('2024-01-03T16:00:00Z'), resolution: '1m',
   });
   assert.equal(asked.filter((x) => x.timeframe === '1Min').length, 1, '1m is fetched only when selected');
-});
-
-await ok('cold 1m replay loads only around the current point and later extends only the missing tail', async () => {
-  const asked = [];
-  const loadBars = async (symbols, timeframe, start, end) => {
-    asked.push({ timeframe, start, end });
-    const out = new Map();
-    const t = timeframe === '1Day' ? T(start.slice(0, 10) + 'T05:00:00Z') : T(start);
-    for (const symbol of symbols) out.set(symbol, [{ time: t, open: 10, high: 12, low: 9, close: 11, volume: 100 }]);
-    return out;
-  };
-  const cache = new ReplayScreenerData({ loadBars, batchSize: 200, concurrency: 1 });
-  const universe = [{ s: 'AAPL' }];
-  const keys = { keyId: 'k', secret: 's' };
-
-  const firstSnapshot = await cache.load(universe, keys, '2024-01-03', {
-    mode: 'intraday', at: T('2024-01-03T15:00:00Z'), resolution: '1m',
-  });
-  assert.equal(firstSnapshot.intraday.get('AAPL')?.volume, 100);
-  const firstMinute = asked.find((x) => x.timeframe === '1Min');
-  assert.ok(firstMinute);
-  assert.equal(firstMinute.start, '2024-01-03T14:30:00.000Z');
-  assert.equal(firstMinute.end, '2024-01-03T15:30:00.000Z', 'only 30 bars ahead are warmed');
-
-  const before = asked.length;
-  await cache.load(universe, keys, '2024-01-03', {
-    mode: 'intraday', at: T('2024-01-03T15:20:00Z'), resolution: '1m',
-  });
-  assert.equal(asked.length, before, 'a point inside the warmed range uses cache only');
-
-  const extendedSnapshot = await cache.load(universe, keys, '2024-01-03', {
-    mode: 'intraday', at: T('2024-01-03T15:40:00Z'), resolution: '1m',
-  });
-  assert.equal(extendedSnapshot.intraday.get('AAPL')?.volume, 200, 'the appended tail keeps the earlier cumulative state');
-  const minute = asked.filter((x) => x.timeframe === '1Min');
-  assert.equal(minute.length, 2);
-  assert.equal(minute[1].start, '2024-01-03T15:30:00.000Z', 'extension starts exactly at cached coverage');
-  assert.equal(minute[1].end, '2024-01-03T16:10:00.000Z', 'extension adds only the next 30 one-minute bars');
-});
-
-await ok('a newer point waits for the same in-flight intraday load and then extends its tail', async () => {
-  const asked = [];
-  let releaseFirstMinute;
-  let markFirstMinute;
-  const firstMinuteStarted = new Promise((resolve) => { markFirstMinute = resolve; });
-  const firstMinuteGate = new Promise((resolve) => { releaseFirstMinute = resolve; });
-  let minuteCalls = 0;
-  const loadBars = async (symbols, timeframe, start, end) => {
-    asked.push({ timeframe, start, end });
-    if (timeframe === '1Min' && ++minuteCalls === 1) {
-      markFirstMinute();
-      await firstMinuteGate;
-    }
-    const out = new Map();
-    const t = timeframe === '1Day' ? T(start.slice(0, 10) + 'T05:00:00Z') : T(start);
-    for (const symbol of symbols) out.set(symbol, [{ time: t, open: 10, high: 12, low: 9, close: 11, volume: 100 }]);
-    return out;
-  };
-  const cache = new ReplayScreenerData({ loadBars, batchSize: 200, concurrency: 1 });
-  const universe = [{ s: 'AAPL' }];
-  const keys = { keyId: 'k', secret: 's' };
-
-  await cache.load(universe, keys, '2024-01-03', { mode: 'eod' });
-  const first = cache.load(universe, keys, '2024-01-03', {
-    mode: 'intraday', at: T('2024-01-03T15:00:00Z'), resolution: '1m',
-  });
-  await firstMinuteStarted;
-  const newer = cache.load(universe, keys, '2024-01-03', {
-    mode: 'intraday', at: T('2024-01-03T15:40:00Z'), resolution: '1m',
-  });
-  releaseFirstMinute();
-  await Promise.all([first, newer]);
-
-  const minute = asked.filter((x) => x.timeframe === '1Min');
-  assert.equal(minute.length, 2, JSON.stringify(minute));
-  assert.equal(minute[0].start, '2024-01-03T14:30:00.000Z');
-  assert.equal(minute[0].end, '2024-01-03T15:30:00.000Z');
-  assert.equal(minute[1].start, '2024-01-03T15:30:00.000Z', 'the newer point extends instead of duplicating the cold request');
-  assert.equal(minute[1].end, '2024-01-03T16:10:00.000Z');
 });
 
 await ok('1m screener reuses the same day when a 5m chart advances its clock', async () => {
@@ -308,7 +232,7 @@ await ok('a failed replay batch aborts its sibling and does not start later batc
   assert.deepEqual(aborted, ['MSFT']);
 });
 
-await ok('a resolution change during the shared daily load does not start the old intraday resolution later', async () => {
+await ok('cold intraday replay starts daily history and the full session together', async () => {
   const asked = [];
   let releaseDaily;
   let markDailyStarted;
@@ -329,20 +253,13 @@ await ok('a resolution change during the shared daily load does not start the ol
   const universe = [{ s: 'AAPL' }];
   const keys = { keyId: 'k', secret: 's' };
 
-  const five = cache.load(universe, keys, '2024-01-03', {
+  const pending = cache.load(universe, keys, '2024-01-03', {
     mode: 'intraday', at: T('2024-01-03T16:00:00Z'), resolution: '5m',
-  }).then(() => null, (e) => e);
-  await dailyStarted;
-  const one = cache.load(universe, keys, '2024-01-03', {
-    mode: 'intraday', at: T('2024-01-03T16:00:00Z'), resolution: '1m',
   });
+  await dailyStarted;
+  assert.ok(asked.includes('5Min'), 'intraday data must not wait for the cold daily window');
   releaseDaily();
-  const fiveError = await five;
-  await one;
-
-  assert.match(fiveError?.message || '', /Superseded replay context/);
-  assert.ok(asked.includes('1Min'), asked.join(','));
-  assert.ok(!asked.includes('5Min'), 'the stale 5m call must not start after the daily gate opens');
+  await pending;
 });
 
 await ok('a rapid distant replay jump aborts the old cold window instead of filling the years between', async () => {
