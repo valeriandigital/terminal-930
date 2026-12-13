@@ -4,7 +4,7 @@
 
 import * as LWC from '../vendor/lightweight-charts.mjs';
 import { createFeed, tfById, parseSymbol, displayTicker, isCryptoSymbol, sourceName } from './datafeed.js';
-import { tfIdOf, replayWindowBars } from './timeframes.js';
+import { tfIdOf, replayWindowBars, replayTopUpBars } from './timeframes.js';
 import { INDICATORS, PALETTE, UP, DOWN, defaultParams, indicatorLabel, optionLabel, heikinAshi, heikinAshiAt } from './indicators.js';
 import { DrawingLayer, DRAW_COLORS, SYMBOL_SIZE, TOOLS, isSymbol } from './drawings.js';
 import { ShiftDragMeasure } from './shift-measure.js';
@@ -2709,8 +2709,7 @@ export class ChartView {
   replayStep() {
     const r = this.replay;
     if (!r || r.noData || this.replayPick || !this.feed) return false;
-    const topUpAt = Math.min(500, Math.max(20, Math.ceil(500 * 60 / this.tf.sec)));
-    if (r.more && r.all.length - r.idx < topUpAt) this.topUpReplay();
+    if (r.more && r.all.length - r.idx < replayTopUpBars(this.tf)) this.topUpReplay();
     if (r.idx >= r.all.length - 1) {
       if (r.more) return true; // the next window is on its way: wait for it
       this.pauseReplay();
