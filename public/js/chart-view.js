@@ -2266,7 +2266,11 @@ export class ChartView {
     } catch (e) {
       if (gen !== this.loadGen) return;
       f.close();
-      if (this.replay) this.endReplay();
+      if (this.replay?.linked) {
+        clearInterval(this.replay.timer);
+        this.replay = null;
+        this.q('.replay-bar').hidden = true;
+      } else if (this.replay) this.endReplay();
       this.bars = [];
       this.clearFuture();
       this.main.setData([]);
