@@ -536,7 +536,10 @@ function setSync(kind, on) {
     const leader = (activeView?.replay && !activeView.replay.linked ? activeView : null) || leaders[0] || null;
     if (on) for (const v of leaders) if (v !== leader) v.endReplay();
     ws.sync = { ...ws.sync, replay: on };
-    if (on && leader) syncReplayFollowers(leader);
+    if (on && leader) {
+      syncReplayFollowers(leader);
+      syncReplayConsumers(leader);
+    }
     if (!on) {
       stopReplayFollowers();
       syncReplayConsumers(activeView);
