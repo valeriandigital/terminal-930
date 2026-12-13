@@ -324,7 +324,13 @@ export class Screener {
 
     // Replay snapshots are immutable. Reopening the panel at the same point should use the table
     // already on screen instead of issuing another whole-market request.
-    if (spec && this.dataKey === sourceKey) return;
+    if (spec && this.dataKey === sourceKey) {
+      // A failed/superseded update may have replaced only the status text. Restore the immutable
+      // cached snapshot without touching the network.
+      this.renderSub();
+      this.render();
+      return;
+    }
     if (this.request?.key === sourceKey) return this.request.promise;
 
     // A changed replay point/resolution or live/replay switch makes the old request useless.
