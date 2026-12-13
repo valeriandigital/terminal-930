@@ -690,6 +690,7 @@ class YahooFeed {
     this.dayVolume = null;
     this.closed = false;
     this.server = false;
+    this.historyController = new AbortController();
   }
 
   url(live) {
@@ -722,6 +723,7 @@ class YahooFeed {
         utcFrom: this.replay.clock - 300 * this.tf.sec,
         count: 5000,
         forward: true,
+        signal: this.historyController.signal,
       });
       this.pendingAsk = r.ask;
       this.alpacaHint = r.hint === 'alpaca';
@@ -770,7 +772,9 @@ class YahooFeed {
   async loadWindow(from, count = 5000) {
     if (!this.server || !this.history) return null;
     this.pendingAsk = null;
-    const r = await yahooOlder(`YAHOO:${this.ticker}`, this.tf.id, null, { prepost: this.ext, overnight: this.night, from, count, forward: true });
+    const r = await yahooOlder(`YAHOO:${this.ticker}`, this.tf.id, null, {
+      prepost: this.ext, overnight: this.night, from, count, forward: true, signal: this.historyController.signal,
+    });
     this.pendingAsk = r.ask;
     this.alpacaHint = r.hint === 'alpaca'; // only Yahoo's short history: a free Alpaca key would give years more
     return { bars: r.bars, more: r.more };
@@ -780,7 +784,9 @@ class YahooFeed {
     this.pendingAsk = null;
     if (this.server) {
       if (!this.history || !this.canLoadMore) return [];
-      const r = await yahooOlder(`YAHOO:${this.ticker}`, this.tf.id, firstTime, { prepost: this.ext, overnight: this.night, from });
+      const r = await yahooOlder(`YAHOO:${this.ticker}`, this.tf.id, firstTime, {
+        prepost: this.ext, overnight: this.night, from, signal: this.historyController.signal,
+      });
       this.pendingAsk = r.ask;
       this.alpacaHint = r.hint === 'alpaca'; // only Yahoo's short history: a free Alpaca key would give years more
       if (!r.bars.length && !r.ask && (!r.error || r.errorCode === 'alpaca-auth')) this.canLoadMore = false; // a failed month: try again later
@@ -853,6 +859,7 @@ class YahooFeed {
 
   close() {
     this.closed = true;
+    if (!this.historyController.signal.aborted) this.historyController.abort(new Error('Yahoo feed closed'));
     clearTimeout(this.timer);
     clearTimeout(this.quietTimer);
     this.unsub?.();
