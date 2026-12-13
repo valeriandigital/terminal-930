@@ -2258,7 +2258,7 @@ export class ChartView {
         this.askHistory(replayAsk, {
           resume: () => {
             if (!this.replay || this.state.tf !== tf.id) return;
-            this.replay.clock = replayClock;
+            if (!this.replay.linked) this.replay.clock = replayClock;
             this.load();
           },
         });
