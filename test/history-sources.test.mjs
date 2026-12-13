@@ -179,6 +179,42 @@ await ok('replay screener fetches only the selected intraday resolution and reus
   assert.equal(asked.filter((x) => x.timeframe === '1Min').length, 1, '1m is fetched only when selected');
 });
 
+await ok('cold 1m replay loads only around the current point and later extends only the missing tail', async () => {
+  const asked = [];
+  const loadBars = async (symbols, timeframe, start, end) => {
+    asked.push({ timeframe, start, end });
+    const out = new Map();
+    const t = timeframe === '1Day' ? T(start.slice(0, 10) + 'T05:00:00Z') : T(start);
+    for (const symbol of symbols) out.set(symbol, [{ time: t, open: 10, high: 12, low: 9, close: 11, volume: 100 }]);
+    return out;
+  };
+  const cache = new ReplayScreenerData({ loadBars, batchSize: 200, concurrency: 1 });
+  const universe = [{ s: 'AAPL' }];
+  const keys = { keyId: 'k', secret: 's' };
+
+  await cache.load(universe, keys, '2024-01-03', {
+    mode: 'intraday', at: T('2024-01-03T15:00:00Z'), resolution: '1m',
+  });
+  const firstMinute = asked.find((x) => x.timeframe === '1Min');
+  assert.ok(firstMinute);
+  assert.equal(firstMinute.start, '2024-01-03T14:30:00.000Z');
+  assert.equal(firstMinute.end, '2024-01-03T15:30:00.000Z', 'only 30 bars ahead are warmed');
+
+  const before = asked.length;
+  await cache.load(universe, keys, '2024-01-03', {
+    mode: 'intraday', at: T('2024-01-03T15:20:00Z'), resolution: '1m',
+  });
+  assert.equal(asked.length, before, 'a point inside the warmed range uses cache only');
+
+  await cache.load(universe, keys, '2024-01-03', {
+    mode: 'intraday', at: T('2024-01-03T15:40:00Z'), resolution: '1m',
+  });
+  const minute = asked.filter((x) => x.timeframe === '1Min');
+  assert.equal(minute.length, 2);
+  assert.equal(minute[1].start, '2024-01-03T15:30:00.000Z', 'extension starts exactly at cached coverage');
+  assert.equal(minute[1].end, '2024-01-03T16:00:00.000Z', 'extension is capped at the close');
+});
+
 await ok('1m screener reuses the same day when a 5m chart advances its clock', async () => {
   const asked = [];
   const loadBars = async (symbols, timeframe, start) => {
