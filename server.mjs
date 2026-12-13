@@ -1729,6 +1729,7 @@ async function handleApi(url, req, res) {
     }
     return sendJson(res, 404, { error: 'Not found' });
   } catch (e) {
+    if (req.destroyed || res.destroyed) return;
     return sendJson(res, e.status || 502, { error: e.message || String(e) });
   }
 }
