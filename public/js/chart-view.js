@@ -845,6 +845,8 @@ export class ChartView {
     // within ~500 ms of the first, and dragging a drawing must not pan the chart.
     let down = null;
     this.chartEl.addEventListener('pointerdown', (e) => {
+      const focused = this.el.ownerDocument.activeElement;
+      if (focused && this.el.contains(focused) && !this.chartEl.contains(focused)) focused.blur?.();
       down = { x: e.clientX, y: e.clientY };
       this.dragged = false;
       if (e.button !== 0) return;
@@ -2200,16 +2202,22 @@ export class ChartView {
       const replayChartTime = this.replay
         ? chartSeconds(this.meta, this.replay.clock, this.tzZone, false)
         : null;
+      let replayHistoryFrom = this.replay ? replayChartTime - 300 * tf.sec : null;
+      const regularOpen = this.meta?.regularSessionOpen;
+      if (this.replay && tf.sec <= 3600 && Number.isFinite(replayChartTime) && Number.isFinite(regularOpen)) {
+        const open = Math.floor(replayChartTime / DAY) * DAY + regularOpen;
+        if (replayChartTime >= open) replayHistoryFrom = Math.min(replayHistoryFrom, open);
+      }
       if (this.replay && bars.length && f.loadWindow && this.replayBarEnd(bars[0]) > this.replay.clock) {
-        // Replaying far back: load only the window around the replay clock, not the months up to today.
-        const w = await f.loadWindow(replayChartTime - 300 * tf.sec, replayWindowBars(tf)).catch(() => null);
+        // Replaying far back: keep normal context and, on intraday stock charts, the regular-session open.
+        const w = await f.loadWindow(replayHistoryFrom, replayWindowBars(tf)).catch(() => null);
         if (gen !== this.loadGen) { f.close(); return; }
         if (w?.bars.length) { bars = w.bars; windowMore = w.more; }
       }
       if (this.replay && bars.length && windowMore == null) {
         // Lower timeframes can start with less history. Extend only toward the replay clock.
         for (let k = 0; k < 25 && f.canLoadMore && this.replayBarEnd(bars[0]) > this.replay.clock; k++) {
-          const older = await f.loadOlder(bars[0].time, { from: replayChartTime - 300 * tf.sec }).catch(() => []);
+          const older = await f.loadOlder(bars[0].time, { from: replayHistoryFrom }).catch(() => []);
           if (gen !== this.loadGen) { f.close(); return; }
           if (!older.length) break;
           bars = older.concat(bars);
@@ -2663,7 +2671,7 @@ export class ChartView {
     return lag >= 0 && lag < this.tf.sec ? visible : clock;
   }
 
-  /** Shows every loaded candle and lets the user click where the replay should start. */
+  /** Lets the user choose a replay start; an active replay never reveals its hidden future. */
   startReplayPick() {
     if (this.replay && this.hooks.onBeforeReplayRestart?.(this) === false) return false;
     this.priceAxisActions?.close();
@@ -2672,7 +2680,6 @@ export class ChartView {
     if (!this.bars.length || !this.feed) return false;
     this.pauseReplay();
     this.endReplayBarDrag();
-    if (this.replay) { this.bars = this.replay.all.slice(); this.renderAll(false, true); }
     this.replayPick = true;
     this.q('.rp-banner').hidden = false;
     this.q('.rp-pick').hidden = false;
