@@ -82,6 +82,15 @@ export function tfById(id) {
 /** Canonical id for a typed or saved timeframe, or null. */
 export const tfIdOf = (text) => parseTf(text)?.id || null;
 
+// Replay history is stored as minute bars for US stocks. Keep roughly the same source-data budget
+// when the visible timeframe changes: 1m gets 5000 chart bars, 5m gets 1000, etc. The 500-bar floor
+// still leaves 300 bars of pre-replay context plus useful room to step forward on larger timeframes.
+export function replayWindowBars(tf) {
+  if (!tf || tf.daily) return 5000;
+  const minutes = Math.max(1, tf.sec / 60);
+  return Math.max(500, Math.min(5000, Math.ceil(5000 / minutes)));
+}
+
 /** The common timeframes, grouped as in the header's ▾ menu. */
 export const TF_GROUPS = [
   { title: t('tf.group.minutes'), ids: ['1m', '2m', '3m', '5m', '10m', '15m', '30m', '45m'] },
