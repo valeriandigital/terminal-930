@@ -2,7 +2,7 @@
 // (watchlist, markets, alerts), search, indicators dialog, script editor, pop-out windows
 // and keyboard shortcuts. Each chart is a ChartView.
 
-import { parseSymbol, displayTicker, SOURCES, loadUniverse, extendedHours, overnightHours, prefetchYahooChart } from './datafeed.js';
+import { parseSymbol, displayTicker, SOURCES, loadUniverse, extendedHours, overnightHours, prefetchYahooChart, prefetchReplayChart } from './datafeed.js';
 import { prefetchTradingData } from './custom/trading-hud.js';
 import { tfById, tfIdOf } from './timeframes.js';
 import { TimeframeBar, IntervalBox } from './timeframe-ui.js';
@@ -197,6 +197,9 @@ const chartsEl = $('#charts');
 const views = [];
 let activeView = null;
 let screener = null;
+let heatmap = null;
+let newsPanel = null;
+let optionsPanel = null;
 let maximized = null;
 
 const REPLAY_DAY = 86400;
@@ -243,7 +246,11 @@ function stopReplayFollowers() {
 
 function syncReplayConsumers(v) {
   const source = v?.replay?.linked ? (replayLeader() || v) : v;
-  screener?.setReplayPoint(replayPointOf(source));
+  const point = replayPointOf(source);
+  screener?.setReplayPoint(point);
+  heatmap?.setReplayPoint(point);
+  optionsPanel?.setReplayPoint(point);
+  newsPanel?.setReplayPoint(point);
 }
 let crosshairOwner = null;
 const allowNotice = createNoticeLimiter(); // notify() toasts, per script
@@ -278,7 +285,7 @@ function createView(state) {
       trading.onReplay(x, event, payload);
       if (ws.sync?.replay && event === 'stop') {
         stopReplayFollowers();
-        screener?.setReplayPoint(null);
+        syncReplayConsumers(x);
       } else if (ws.sync?.replay && x.replay && !x.replay.linked
         && ['start', 'bar', 'bridge', 'resume'].includes(event)) {
         syncReplayFollowers(x, event === 'start');
@@ -1408,30 +1415,31 @@ $('#rp-btn').addEventListener('click', () => {
 
 // Screener: rows open on the active chart.
 screener = new Screener({
-  onPick: (full) => activeView?.setSymbol(full),
+  onPick: (full, next) => selectScanningSymbol(full, () => next),
   getActiveSymbol: () => activeView?.state.symbol.replace(/^YAHOO:/, ''),
 });
 $('#sc-btn').addEventListener('click', () => screener.toggle());
 
 // Stock heatmap: tiles open on the active chart.
-const heatmap = new HeatmapPanel({ onPick: (full) => activeView?.setSymbol(full) });
+heatmap = new HeatmapPanel({ onPick: (full) => activeView?.setSymbol(full) });
 $('#hm-btn').addEventListener('click', () => heatmap.toggle());
 
 // News: tickers open on the active chart; the symbol tab follows the active chart.
-const newsPanel = new NewsPanel({
+newsPanel = new NewsPanel({
   onPick: (full) => activeView?.setSymbol(full),
   getActiveSymbol: () => activeView?.state.symbol,
 });
 $('#nw-btn').addEventListener('click', () => newsPanel.toggle());
 
-syncReplayConsumers(activeView);
-
 // Options: the option chain of the active chart's symbol; a contract opens its own chart there.
-const optionsPanel = new OptionsPanel({
+optionsPanel = new OptionsPanel({
   onPick: (full) => activeView?.setSymbol(full),
   getActiveSymbol: () => activeView?.state.symbol,
+  getReplaySpot: (symbol) => activeView?.state.symbol === symbol ? activeView.lastBar?.close ?? null : null,
 });
 $('#op-btn').addEventListener('click', () => optionsPanel.toggle());
+
+syncReplayConsumers(activeView);
 scriptStore.onChange(() => { if (!indModal.hidden) renderIndicatorList(); });
 
 // ---------------------------------------------------------------------------
@@ -1690,31 +1698,57 @@ const listOf = (el) => {
 document.addEventListener('pointerdown', (e) => { keyList = listOf(e.target); }, true);
 document.addEventListener('focusin', (e) => { const which = listOf(e.target); if (which) keyList = which; });
 let stepTimer;
-let listPrefetchSeq = 0;
+let scanPrefetchSeq = 0;
+let replayPrefetchController = null;
+let replayPrefetchSymbol = null;
 
 /**
- * Opens a symbol from Watchlist/Markets, then warms only the next row after the current chart has
- * finished loading. This speeds sequential scanning without competing with the chart being viewed.
+ * Opens one symbol while scanning, then warms exactly one next symbol after the current chart has
+ * finished loading. Watchlist/Markets and Screener share this path; Replay uses its History store.
  */
-function selectListSymbol(which, full) {
-  keyList = which;
+function selectScanningSymbol(full, getNext) {
   const v = activeView;
   if (!v) return;
+  // Keep a useful in-flight prefetch when it is exactly the symbol being opened; otherwise it is stale.
+  if (replayPrefetchController && replayPrefetchSymbol !== full) {
+    replayPrefetchController.abort();
+    replayPrefetchController = null;
+    replayPrefetchSymbol = null;
+  }
   const tf = v.tf;
+  const replayWasOn = !!v.replay;
   const loaded = v.setSymbol(full);
-  const seq = ++listPrefetchSeq;
+  const seq = ++scanPrefetchSeq;
   Promise.resolve(loaded).then(() => {
-    if (seq !== listPrefetchSeq || activeView !== v || v.state.symbol !== full || v.replay || v.tf.id !== tf.id) return;
-    const list = which === 'markets' ? marketsList : watchlistList;
-    const next = list.peek(1);
+    if (seq !== scanPrefetchSeq || activeView !== v || v.state.symbol !== full
+      || !!v.replay !== replayWasOn || v.tf.id !== tf.id) return;
+    const next = getNext?.();
     if (!next) return;
     const warm = () => {
-      if (seq !== listPrefetchSeq || activeView !== v || v.state.symbol !== full || v.replay || v.tf.id !== tf.id) return;
+      if (seq !== scanPrefetchSeq || activeView !== v || v.state.symbol !== full
+        || !!v.replay !== replayWasOn || v.tf.id !== tf.id) return;
+      if (v.replay) {
+        replayPrefetchController?.abort();
+        const controller = new AbortController();
+        replayPrefetchController = controller;
+        replayPrefetchSymbol = next;
+        prefetchReplayChart(next, tf, v.replay, controller.signal)
+          .catch(() => {})
+          .finally(() => {
+            if (replayPrefetchController !== controller) return;
+            replayPrefetchController = null;
+            replayPrefetchSymbol = null;
+          });
+        return;
+      }
+      replayPrefetchController?.abort();
+      replayPrefetchController = null;
+      replayPrefetchSymbol = null;
       prefetchYahooChart(next, tf).then((prepared) => {
         if (!prepared?.bars?.length || prepared.meta?.type !== 'EQUITY') return;
         // Still useful if the user has already advanced to the prefetched symbol; the real HUD load
         // then shares these in-flight requests rather than starting duplicates.
-        const useful = (seq === listPrefetchSeq && activeView === v && v.state.symbol === full && !v.replay && v.tf.id === tf.id)
+        const useful = (seq === scanPrefetchSeq && activeView === v && v.state.symbol === full && !v.replay && v.tf.id === tf.id)
           || (activeView === v && v.state.symbol === next && !v.replay && v.tf.id === tf.id);
         if (!useful) return;
         prefetchTradingData(parseSymbol(next).ticker, prepared.bars[0]).catch(() => {});
@@ -1723,6 +1757,15 @@ function selectListSymbol(which, full) {
     if (typeof requestIdleCallback === 'function') requestIdleCallback(warm, { timeout: 500 });
     else setTimeout(warm, 50);
   }).catch(() => {});
+  return loaded;
+}
+
+function selectListSymbol(which, full) {
+  keyList = which;
+  return selectScanningSymbol(full, () => {
+    const list = which === 'markets' ? marketsList : watchlistList;
+    return list.peek(1);
+  });
 }
 
 /** Moves the highlight one row (dir ±1) and opens that symbol like a click; false when no list is in play. */

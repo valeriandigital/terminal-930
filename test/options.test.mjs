@@ -7,6 +7,7 @@ import {
   optionsChain, optionsBody, optionsCacheSize, clearOptionsCache, RISK_FREE,
 } from '../lib/options.mjs';
 import { optionsUnderlying, daysLeft, timeLeft, expiryKind, expiryLabel, expiryMenu, expiryButton, fmtPrice, fmtCount, fmtIv, oiWindow } from '../public/js/options.js';
+import { clearReplayOptionsCache, replayOptionsChain } from '../lib/replay-options.mjs';
 
 let failed = 0;
 const test = async (name, fn) => {
@@ -205,6 +206,47 @@ await test('normalizeDeribit: one expiry, prices in USD (× the underlying), IV 
   assert.equal(dec.underlying.forward, 50400);
   assert.deepEqual(dec.rows.map((r) => r.strike), [60000]);
   assert.throws(() => normalizeDeribit({ result: [] }, { currency: 'BTC', now: NOW * 1000 }), /no BTC options/);
+});
+
+await test('replay options: completed minutes only, fixed-block cache, rewind without refetch', async () => {
+  clearReplayOptionsCache();
+  const exp = '2026-01-16';
+  const contracts = [
+    { symbol: 'XYZ260116C00100000', expiration_date: exp, strike_price: '100', type: 'call' },
+    { symbol: 'XYZ260116P00100000', expiration_date: exp, strike_price: '100', type: 'put' },
+  ];
+  const fetchFn = fakeFetch([
+    [/\/v2\/options\/contracts/, {
+      option_contracts: contracts,
+      next_page_token: null,
+    }],
+    [/\/v1beta1\/options\/bars/, {
+      bars: {
+        XYZ260116C00100000: [
+          { t: '2026-01-15T14:59:00Z', c: 3, v: 10 },
+          { t: '2026-01-15T15:00:00Z', c: 9, v: 99 },
+        ],
+        XYZ260116P00100000: [{ t: '2026-01-15T14:59:00Z', c: 2, v: 5 }],
+      },
+      next_page_token: null,
+    }],
+  ]);
+  const keys = { keyId: 'test', secret: 'test' };
+  const base = Date.parse('2026-01-15T15:00:00Z') / 1000; // 10:00 New York
+
+  const at10 = await replayOptionsChain({ underlying: 'XYZ', date: '2026-01-15', at: base, spot: 100, keys }, { fetchFn });
+  assert.equal(at10.rows[0].call.last, 3, '10:00-10:01 bar is not completed at 10:00');
+  assert.equal(at10.rows[0].call.volume, 10);
+
+  const barsAfterFirst = fetchFn.calls.filter((url) => /\/v1beta1\/options\/bars/.test(url)).length;
+  const at1005 = await replayOptionsChain({ underlying: 'XYZ', date: '2026-01-15', at: base + 5 * 60, spot: 100, keys }, { fetchFn });
+  assert.equal(at1005.rows[0].call.last, 9);
+  assert.equal(fetchFn.calls.filter((url) => /\/v1beta1\/options\/bars/.test(url)).length, barsAfterFirst, 'same prefetch block');
+
+  const rewind = await replayOptionsChain({ underlying: 'XYZ', date: '2026-01-15', at: base - 60, spot: 100, keys }, { fetchFn });
+  assert.equal(rewind.rows[0].call.last, null);
+  assert.equal(fetchFn.calls.filter((url) => /\/v1beta1\/options\/bars/.test(url)).length, barsAfterFirst, 'rewind uses cache');
+  assert.equal(rewind.rows[0].call.oi, null, 'historical OI stays unavailable');
 });
 
 // ---------------------------------------------------------------------------

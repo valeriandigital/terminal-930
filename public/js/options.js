@@ -156,9 +156,12 @@ const cell = (c, k) => {
 };
 
 export class OptionsPanel {
-  constructor({ onPick, getActiveSymbol }) {
+  constructor({ onPick, getActiveSymbol, getReplaySpot = null }) {
     this.onPick = onPick;
     this.getActiveSymbol = getActiveSymbol;
+    this.getReplaySpot = getReplaySpot;
+    this.replayPoint = null;
+    this.replayDataKey = null;
     this.el = $('#options');
     this.body = $('#op-body');
     this.symbol = '';
@@ -288,6 +291,45 @@ export class OptionsPanel {
 
   toggle() { if (this.isOpen) this.close(); else this.open(); }
 
+  replayKey(point = this.replayPoint) {
+    if (!point) return '';
+    return point.mode === 'eod' ? `eod:${point.date || ''}`
+      : point.mode === 'intraday' && point.date && Number.isFinite(point.at) ? `intraday:${point.date}:${Math.floor(point.at / 60)}` : '';
+  }
+
+  setReplayPoint(point) {
+    const next = point?.mode === 'eod' && point.date
+      ? point
+      : point?.mode === 'intraday' && point.date && Number.isFinite(point.at)
+        ? point : null;
+    const old = this.replayKey();
+    const oldPoint = this.replayPoint;
+    const oldDate = oldPoint?.date;
+    this.replayPoint = next;
+    const key = this.replayKey();
+    if (old === key) return;
+
+    const sessionChanged = !next || !old || oldDate !== next.date || oldPoint?.mode !== next.mode;
+    const steppedBack = oldPoint?.mode === 'intraday' && next?.mode === 'intraday' && next.at < oldPoint.at;
+    // Moving forward may safely keep the older chain while the next point loads. Moving backward
+    // must clear a later snapshot immediately so Replay never flashes future option data.
+    if (sessionChanged) {
+      this.expiry = null;
+      this.data = null;
+      this.replayDataKey = null;
+      this.clearTools();
+    } else if (steppedBack) {
+      this.data = null;
+    }
+    this.error = null;
+    this.gen++;
+    clearTimeout(this.timer);
+    if (this.isOpen) {
+      if (!this.data) this.showLoading();
+      this.load();
+    }
+  }
+
   /** Called when the active chart changes: show its options (a contract's chart keeps its underlying's). */
   syncSymbol() {
     if (!this.isOpen || !this.symbol) return;
@@ -299,6 +341,7 @@ export class OptionsPanel {
     this.symbol = sym;
     this.expiry = null;
     this.data = null;
+    this.replayDataKey = null;
     this.error = null;
     this.tip.hidden = true;
     this.clearTools(); // the last symbol's expiries (a Yahoo date means nothing to Deribit)
@@ -334,10 +377,25 @@ export class OptionsPanel {
     this.stalled = document.hidden;
     if (this.stalled) return;
     let every = 60000;
+    const replay = this.replayPoint;
+    const replayKey = replay ? `${this.replayKey(replay)}|${symbol}|${this.expiry ?? ''}` : null;
+    if (replay && this.data && this.replayDataKey === replayKey) {
+      this.render();
+      return;
+    }
     try {
       const q = new URLSearchParams({ symbol });
       if (this.expiry != null) q.set('expiry', String(this.expiry));
-      const r = await fetch(apiUrl(`api/options?${q}`));
+      let path = 'api/options';
+      if (replay) {
+        const spot = Number(this.getReplaySpot?.(symbol));
+        if (!(spot > 0)) throw Object.assign(new Error('Replay price is unavailable for this symbol'), { status: 409 });
+        q.set('date', replay.date);
+        q.set('spot', String(spot));
+        if (replay.mode === 'intraday') q.set('at', String(Math.floor(replay.at)));
+        path = 'api/options/replay';
+      }
+      const r = await fetch(apiUrl(`${path}?${q}`));
       const j = await r.json().catch(() => null);
       if (!r.ok || !j) throw Object.assign(new Error(j?.error || `HTTP ${r.status}`), { status: r.status });
       if (gen !== this.gen) return;
@@ -352,6 +410,7 @@ export class OptionsPanel {
       // this.expiry stays what was picked (or null): the server moves past an expiry once it has
       // expired, which pinning the one it chose would stop.
       this.data = j;
+      this.replayDataKey = replay ? replayKey : null;
       if (j.source === 'deribit') every = 15000;
       // The server's copy hasn't changed since the last draw (it refetches once a minute, Deribit
       // every 15 s): keep the table and only refresh the footer (which clears an earlier error).
@@ -367,7 +426,7 @@ export class OptionsPanel {
       if (refused) return;
       every = 30000;
     }
-    if (this.isOpen && gen === this.gen) this.timer = setTimeout(() => this.load(), every);
+    if (!replay && this.isOpen && gen === this.gen) this.timer = setTimeout(() => this.load(), every);
   }
 
   renderNone(msg) {
@@ -379,7 +438,7 @@ export class OptionsPanel {
   openMenu() {
     const btn = this.el.querySelector('.op-exp-btn');
     if (!btn || !this.data) return;
-    this.menu.innerHTML = expiryMenu(this.data);
+    this.menu.innerHTML = expiryMenu(this.data, this.data.replayAt ? this.data.replayAt * 1000 : Date.now());
     this.menu.hidden = false;
     btn.setAttribute('aria-expanded', 'true');
     const r = btn.getBoundingClientRect();
@@ -424,7 +483,11 @@ export class OptionsPanel {
     this.expiry = at;
     this.tip.hidden = true;
     const btn = this.el.querySelector('.op-exp-btn');
-    if (btn) { btn.innerHTML = expiryButton({ ...this.data, expiry: at }) + ICON_DOWN; btn.dataset.exp = at; }
+    if (btn) {
+      const now = this.data.replayAt ? this.data.replayAt * 1000 : Date.now();
+      btn.innerHTML = expiryButton({ ...this.data, expiry: at }, now) + ICON_DOWN;
+      btn.dataset.exp = at;
+    }
     this.load();
   }
 
@@ -448,7 +511,7 @@ export class OptionsPanel {
     this.drawnKey = this.dataKey(d);
     const u = d.underlying;
     const st = d.stats;
-    const now = Date.now();
+    const now = d.replayAt ? d.replayAt * 1000 : Date.now();
     $('#op-symbol').textContent = u.symbol;
     const toolsKey = [this.symbol, d.expiry, ...d.expiries.map((e) => `${e.t}:${timeLeft(e.at, now)}`)].join('|');
     if (toolsKey !== this.toolsKey || !$('#op-tools .op-exp-btn')) {
@@ -460,8 +523,13 @@ export class OptionsPanel {
       if (hadFocus) $('#op-tools .op-exp-btn').focus(); // redrawn: keep the keyboard where it was
     }
     const src = $('#op-src');
-    src.className = `op-src ${d.delayed ? 'muted' : 'op-live'}`;
-    src.innerHTML = d.delayed ? esc(t('opt.src.delayed')) : `<i></i>${esc(t('opt.src.live'))}`;
+    if (d.replay) {
+      src.className = 'op-src muted';
+      src.textContent = t('app.status.replay');
+    } else {
+      src.className = `op-src ${d.delayed ? 'muted' : 'op-live'}`;
+      src.innerHTML = d.delayed ? esc(t('opt.src.delayed')) : `<i></i>${esc(t('opt.src.live'))}`;
+    }
 
     const sp = st.spot;
     const fromSpot = (k) => (k != null && sp ? fmtPct(((k - sp) / sp) * 100) : '');
@@ -559,6 +627,7 @@ export class OptionsPanel {
     notes.push(d.source === 'deribit' ? t('opt.note.greeksForward') : t('opt.note.greeksRate', { rate: (d.rate * 100).toLocaleString(locale, { maximumFractionDigits: 2 }) }));
     notes.push(d.source === 'deribit' ? t('opt.note.perUnit', { unit: d.unit }) : t('opt.note.perShare'));
     if (d.source === 'yahoo') notes.push(t('opt.note.click'));
+    if (d.replay) notes.unshift(t('app.status.replay'));
     const time = instantText(d.updated, appZone(), locale, true);
     foot.innerHTML = `<span>${notes.map(esc).join(' · ')}</span><span class="spacer"></span>
       <span class="${this.error ? 'down' : ''}">${esc(this.error ? t('opt.updateFailed', { error: this.error, time }) : t('opt.updated', { time }))}</span>`;

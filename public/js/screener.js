@@ -8,6 +8,7 @@ import { $, esc, store, formatVolume, fixed } from './util.js';
 import { t, locale } from './i18n.js';
 import { appZone, instantText } from './time-display.js';
 import { groupName as sectorName, MARKETS as HEATMAP_MARKETS, tileCode } from './heatmap.js';
+import { replayScreenerSnapshot, replayScreenerSpec } from './replay-market.js';
 
 /** Markets: the heatmap's stock markets ('us' is every US-listed stock; the others, a market's largest companies). */
 export const MARKETS = HEATMAP_MARKETS.filter(([k]) => k !== 'crypto');
@@ -96,8 +97,6 @@ export function applyScreen(rows, { idea = 'gainers', cap = 0, vol = 0, adrMin =
 }
 
 const ROWS = 300;
-const REPLAY_OPEN = 9.5 * 3600;
-const REPLAY_CLOSE = 16 * 3600;
 const REQUEST_TIMEOUT_MS = 180000;
 
 export class Screener {
@@ -238,26 +237,11 @@ export class Screener {
   toggle() { if (this.isOpen) this.close(); else this.open(); }
 
   replayKey(point = this.replayPoint) {
-    if (!point) return null;
-    if (point.mode === 'eod') return point.date ? `eod:${point.date}` : null;
-    if (point.mode !== 'intraday' || !point.date || !Number.isFinite(point.at) || !Number.isFinite(point.sec)) return null;
-
-    const step = this.replayResolution === '1m' ? 60 : 5 * 60;
-    const capped = Math.min(point.sec, REPLAY_CLOSE);
-    const bucket = Math.floor(capped / step) * step;
-    return bucket <= REPLAY_OPEN ? `pre:${point.date}` : `${this.replayResolution}:${point.date}:${bucket}`;
+    return replayScreenerSpec(point, this.replayResolution)?.key || null;
   }
 
   replayRequest(point = this.replayPoint) {
-    const key = this.replayKey(point);
-    if (!key) return null;
-    if (point.mode === 'eod') {
-      return { key, path: `api/screener/replay?mode=eod&date=${encodeURIComponent(point.date)}` };
-    }
-    return {
-      key,
-      path: `api/screener/replay?mode=intraday&at=${encodeURIComponent(point.at)}&resolution=${this.replayResolution}`,
-    };
+    return replayScreenerSpec(point, this.replayResolution);
   }
 
   setReplayResolution(value) {
@@ -367,12 +351,16 @@ export class Screener {
 
     request.promise = (async () => {
       try {
-        const path = spec?.path || `api/screener?market=${encodeURIComponent(market)}`;
-        const r = await fetch(apiUrl(path), { signal: controller.signal });
-        const j = await r.json();
+        let j;
+        if (spec) {
+          j = await replayScreenerSnapshot(this.replayPoint, this.replayResolution, { signal: controller.signal });
+        } else {
+          const r = await fetch(apiUrl(`api/screener?market=${encodeURIComponent(market)}`), { signal: controller.signal });
+          j = await r.json();
+          if (!r.ok) throw new Error(j.error || `HTTP ${r.status}`);
+        }
 
         if (request.cancelled || this.request !== request || sourceKey !== currentKey()) return;
-        if (!r.ok) throw new Error(j.error || `HTTP ${r.status}`);
 
         this.data = j;
         this.dataKey = sourceKey;
@@ -499,7 +487,8 @@ export class Screener {
     this.body.querySelector(`[data-row="${i}"]`)?.scrollIntoView({ block: 'nearest' });
     // Holding an arrow key flips through rows quickly; load the chart once it settles.
     clearTimeout(this.pickTimer);
-    this.pickTimer = setTimeout(() => this.onPick(`YAHOO:${r.s}`), 120);
+    const next = this.shown[i + 1];
+    this.pickTimer = setTimeout(() => this.onPick(`YAHOO:${r.s}`, next ? `YAHOO:${next.s}` : null), 120);
   }
 
   render() {

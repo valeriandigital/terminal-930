@@ -94,10 +94,14 @@ export class NewsPanel {
   constructor({ onPick, getActiveSymbol }) {
     this.onPick = onPick;
     this.getActiveSymbol = getActiveSymbol;
+    this.replayPoint = null;
+    this.replayRestore = null;
     this.el = $('#news');
     this.body = $('#nw-body');
     this.news = null; // last /api/news (top stories)
+    this.newsDataKey = null;
     this.symbolNews = null; // last /api/news?symbol=
+    this.symbolNewsDataKey = null;
     this.cal = null;
     this.seen = null; // story ids already shown, to highlight new ones
     this.newsGen = 0; // so a slow response from an earlier request can't start a second refresh loop
@@ -135,7 +139,7 @@ export class NewsPanel {
     if (save) store.set('newsHeight', height);
   }
 
-  save() { store.set('news', this.state); }
+  save() { store.set('news', this.replayRestore ? { ...this.state, ...this.replayRestore } : this.state); }
 
   get symbol() { return newsSymbol(this.getActiveSymbol?.()); }
 
@@ -150,7 +154,7 @@ export class NewsPanel {
     }
     if (!this.news) this.body.innerHTML = `<div class="st-empty"><b>${t('news.loadingAll')}</b><span>${t('news.loadingAllBody')}</span></div>`;
     this.loadNews();
-    this.loadCalendar();
+    if (!this.replayPoint) this.loadCalendar();
     // Keep "in 2h 14m" and "5m ago" current between refreshes.
     clearInterval(this.clock);
     this.clock = setInterval(() => this.renderClock(), 15000);
@@ -169,6 +173,62 @@ export class NewsPanel {
   }
 
   toggle() { if (this.isOpen) this.close(); else this.open(); }
+
+  replayKey(point = this.replayPoint) {
+    if (!point) return '';
+    return point.mode === 'eod' ? `eod:${point.date || ''}`
+      : point.mode === 'intraday' && point.date && Number.isFinite(point.at) ? `intraday:${point.date}:${Math.floor(point.at / 60)}` : '';
+  }
+
+  setReplayPoint(point) {
+    const next = point?.mode === 'eod' && point.date
+      ? point
+      : point?.mode === 'intraday' && point.date && Number.isFinite(point.at)
+        ? point : null;
+    const old = this.replayKey();
+    const oldPoint = this.replayPoint;
+    const entering = !!next && !oldPoint;
+    const leaving = !next && !!oldPoint;
+    const dateChanged = !!next && !!oldPoint && next.date !== oldPoint.date;
+
+    if (entering) {
+      this.replayRestore = { region: this.state.region };
+      this.state.region = 'us';
+      this.news = null;
+      this.symbolNews = null;
+      this.seen = null;
+    }
+    this.replayPoint = next;
+    if (dateChanged) {
+      this.news = null;
+      this.symbolNews = null;
+      this.seen = null;
+    }
+    if (leaving && this.replayRestore) {
+      Object.assign(this.state, this.replayRestore);
+      this.replayRestore = null;
+      this.news = null;
+      this.symbolNews = null;
+      this.seen = null;
+      this.save();
+    }
+
+    const key = this.replayKey();
+    if (old === key && !entering && !leaving) return;
+    clearTimeout(this.newsTimer);
+    clearTimeout(this.calTimer);
+    this.newsGen++;
+    this.calGen++;
+    this.error = null;
+    this.pickOpen = false;
+
+    // Hide any live calendar even when the panel is currently closed; it may still be in the DOM.
+    this.renderCalendar();
+    if (!this.isOpen) return;
+    this.render();
+    this.loadNews();
+    if (!next) this.loadCalendar();
+  }
 
   async openSymbol() {
     this.state.view = 'symbol';
@@ -191,14 +251,36 @@ export class NewsPanel {
     clearTimeout(this.newsTimer);
     const gen = ++this.newsGen;
     const sym = this.state.view === 'symbol' ? this.symbol : '';
-    const query = sym ? `symbol=${encodeURIComponent(sym)}` : `region=${encodeURIComponent(this.state.region)}`;
+    const replay = this.replayPoint;
+    const dataKey = replay ? `${this.replayKey(replay)}|${sym || '*'}` : null;
+    const loaded = sym ? this.symbolNews : this.news;
+    const loadedKey = sym ? this.symbolNewsDataKey : this.newsDataKey;
+    if (replay && loaded && loadedKey === dataKey) {
+      if (this.isOpen) this.render();
+      return;
+    }
+    const q = new URLSearchParams();
+    if (sym) q.set('symbol', sym);
+    let path = 'api/news';
+    if (replay) {
+      q.set('date', replay.date);
+      if (replay.mode === 'intraday') q.set('at', String(Math.floor(replay.at)));
+      path = 'api/news/replay';
+    } else if (!sym) {
+      q.set('region', this.state.region);
+    }
     try {
-      const r = await fetch(apiUrl(`api/news?${query}`));
+      const r = await fetch(apiUrl(`${path}?${q}`));
       const j = await r.json();
       if (!r.ok) throw new Error(j.error || `HTTP ${r.status}`);
       if (gen !== this.newsGen) return;
-      if (sym) this.symbolNews = j;
-      else this.news = j;
+      if (sym) {
+        this.symbolNews = j;
+        this.symbolNewsDataKey = dataKey;
+      } else {
+        this.news = j;
+        this.newsDataKey = dataKey;
+      }
       this.error = null;
     } catch (e) {
       if (gen !== this.newsGen) return;
@@ -206,11 +288,12 @@ export class NewsPanel {
     }
     if (!this.isOpen) return;
     this.render();
-    this.newsTimer = setTimeout(() => this.loadNews(), NEWS_EVERY);
+    if (!replay) this.newsTimer = setTimeout(() => this.loadNews(), NEWS_EVERY);
   }
 
   async loadCalendar() {
     clearTimeout(this.calTimer);
+    if (this.replayPoint) { this.renderCalendar(); return; }
     const gen = ++this.calGen;
     try {
       const r = await fetch(apiUrl('api/calendar'));
@@ -232,7 +315,7 @@ export class NewsPanel {
     const f = e.target.dataset.f;
     if (f === 'keyOnly') { this.state.keyOnly = e.target.checked; this.save(); this.renderCalendar(); }
     if (f === 'minCap') { this.state.minCap = Number(e.target.value); this.save(); this.renderCalendar(); }
-    if (f === 'region') {
+    if (f === 'region' && !this.replayPoint) {
       this.state.region = e.target.value;
       this.save();
       this.news = null; // a different set of headlines
@@ -312,18 +395,23 @@ export class NewsPanel {
     this.renderedSymbol = sym;
     const symbolView = st.view === 'symbol';
     const data = symbolView ? this.symbolNews : this.news;
-    const stories = data ? filterStories(data.stories, symbolView ? { view: 'latest' } : st) : [];
-    const counts = Object.fromEntries(TOPICS.map(([id]) => [id, this.news ? filterStories(this.news.stories, { topic: id }).length : 0]));
+    const cutoff = this.replayPoint?.mode === 'intraday' ? this.replayPoint.at : Infinity;
+    const visibleStories = data?.stories?.filter((s) => !this.replayPoint || (s.knownAt ?? s.t) <= cutoff) || [];
+    const stories = data ? filterStories(visibleStories, symbolView ? { view: 'latest' } : st) : [];
+    const visibleTop = this.news?.stories?.filter((s) => !this.replayPoint || (s.knownAt ?? s.t) <= cutoff) || [];
+    const counts = Object.fromEntries(TOPICS.map(([id]) => [id, filterStories(visibleTop, { topic: id }).length]));
     const feed = this.body.querySelector('.nw-feed');
     const oldList = feed.querySelector('.nw-list');
     const scroll = oldList?.scrollTop || 0;
     const fresh = new Set();
     if (!symbolView && this.news) {
-      const ids = this.news.stories.map((s) => s.id);
+      const ids = visibleTop.map((s) => s.id);
       if (this.seen) for (const id of ids) if (!this.seen.has(id)) fresh.add(id);
       this.seen = new Set([...(this.seen || []), ...ids]);
     }
-    const now = Date.now() / 1000;
+    const now = this.replayPoint
+      ? (this.replayPoint.mode === 'intraday' ? this.replayPoint.at : (data?.replayAt || Date.parse(`${this.replayPoint.date}T21:00:00Z`) / 1000))
+      : Date.now() / 1000;
     const row = (s) => {
       const also = s.sources.slice(1).map((x) => `${x.source}: ${x.title}`).join('\n');
       const flag = s.breaking ? `<span class="nw-flag breaking">${t('news.breaking')}</span>` : s.hot ? `<span class="nw-flag hot">${t('news.hot')}</span>` : '';
@@ -352,8 +440,8 @@ export class NewsPanel {
         </div>
         ${symbolView ? '' : `<div class="nw-topics">${TOPICS.map(([id, label]) => `<button data-topic="${id}" class="${st.topic === id ? 'on' : ''}">${label}<span>${counts[id]}</span></button>`).join('')}</div>`}
         <span class="spacer"></span>
-        ${symbolView ? '' : `<select class="select" data-f="region" aria-label="${esc(t('news.regionLabel'))}" title="${esc(t('news.regionTitle'))}">${REGIONS.map(([id, label]) => `<option value="${id}"${st.region === id ? ' selected' : ''}>${label}</option>`).join('')}</select>`}
-        <span class="muted nw-updated" title="${esc(sourcesNote + t('news.refreshNote'))}">${this.error && data ? `${t('news.offline')} · ` : ''}${updated ? t('news.updated', { time: updated }) : ''}</span>
+        ${symbolView ? '' : `<select class="select" data-f="region" aria-label="${esc(t('news.regionLabel'))}" title="${esc(t('news.regionTitle'))}"${this.replayPoint ? ' disabled' : ''}>${REGIONS.map(([id, label]) => `<option value="${id}"${st.region === id ? ' selected' : ''}>${label}</option>`).join('')}</select>`}
+        <span class="muted nw-updated" title="${esc(this.replayPoint ? t('app.status.replay') : sourcesNote + t('news.refreshNote'))}">${this.error && data ? `${t('news.offline')} · ` : ''}${this.replayPoint ? `${t('app.status.replay')}${updated ? ` · ${updated}` : ''}` : updated ? t('news.updated', { time: updated }) : ''}</span>
       </div>
       ${trending}
       <div class="nw-list" tabindex="-1">${list}</div>`;
@@ -363,6 +451,12 @@ export class NewsPanel {
   renderCalendar() {
     const box = this.body.querySelector('.nw-cal');
     if (!box) return;
+    if (this.replayPoint) {
+      box.hidden = true;
+      box.innerHTML = '';
+      return;
+    }
+    box.hidden = false;
     const st = this.state;
     const c = this.cal;
     const now = Date.now() / 1000;
@@ -464,7 +558,10 @@ export class NewsPanel {
   }
 
   renderClock() {
-    const now = Date.now() / 1000;
+    const active = this.state.view === 'symbol' ? this.symbolNews : this.news;
+    const now = this.replayPoint
+      ? (this.replayPoint.mode === 'intraday' ? this.replayPoint.at : (active?.replayAt || Date.parse(`${this.replayPoint.date}T21:00:00Z`) / 1000))
+      : Date.now() / 1000;
     this.body.querySelectorAll('.nw-time[data-t]').forEach((el) => { el.textContent = ago(Number(el.dataset.t), now); });
     this.body.querySelectorAll('.nw-next-item[data-next]').forEach((el) => { el.querySelector('.nw-count').textContent = countdown(Number(el.dataset.next), now); });
   }

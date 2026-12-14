@@ -10,7 +10,7 @@
 //  FORMULA   a formula of other symbols (GC=F/SI=F), computed from their feeds — see formula.js
 
 import { apiUrl, dataMode } from './env.js';
-import { historyReady, cryptoOlder, cryptoWindow, yahooOlder, prefetchHistory } from './history.js';
+import { historyReady, cryptoOlder, cryptoWindow, yahooOlder, prefetchHistory, prefetchReplayHistory } from './history.js';
 import { YahooDirectStream } from './yahoo-direct.js';
 import { tdBars, tdSearch, tdQuotes } from './twelvedata.js';
 import { store } from './util.js';
@@ -899,6 +899,21 @@ export async function prefetchYahooChart(full, tf) {
   if (hit) return hit;
   const fresh = await yahooInitialFetch(key, () => getJson(feed.url(false)));
   return yahooInitialGet(key) || cloneYahooInitial(fresh);
+}
+
+/**
+ * Warms exactly one next chart while scanning in Replay. Daily Replay uses the normal Yahoo RAM
+ * cache; intraday Replay warms the same downloaded-history window the real chart will read.
+ */
+export async function prefetchReplayChart(full, tf, replay, signal = null) {
+  const { source } = parseSymbol(full);
+  if (source !== 'YAHOO' || !tf || !Number.isFinite(replay?.clock)) return null;
+  if (tf.daily) return prefetchYahooChart(full, tf);
+  if (!(await historyReady())) return null;
+  return prefetchReplayHistory(
+    full, tf.id, replay.clock - 300 * tf.sec, replayWindowBars(tf),
+    extendedHours.on, extendedHours.on && overnightHours.on, signal,
+  );
 }
 
 /**

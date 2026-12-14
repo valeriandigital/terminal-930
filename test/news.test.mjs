@@ -13,10 +13,14 @@ import {
   newsSymbol, ago, countdown, filterStories, fmtEcon, countryName, countryLabel, inCountries, countriesSummary, DEFAULT_COUNTRIES,
 } from '../public/js/news.js';
 import { EarningsEvents, replayEarningKnown } from '../public/js/custom/earnings-events.js';
+import { clearReplayNewsCache, replayNews } from '../lib/replay-news.mjs';
 
 let failed = 0;
 const test = (name, fn) => {
   try { fn(); console.log(`  ok   ${name}`); } catch (e) { failed++; console.log(`  FAIL ${name}\n       ${e.message}`); }
+};
+const asyncTest = async (name, fn) => {
+  try { await fn(); console.log(`  ok   ${name}`); } catch (e) { failed++; console.log(`  FAIL ${name}\n       ${e.message}`); }
 };
 const NOW = 1_800_000_000;
 const EARN_DAY = Math.floor(Date.UTC(2026, 10, 17) / 1000 / 86400);
@@ -51,6 +55,32 @@ test('intraday earnings markers skip extended-hours bars', () => {
   assert.equal(marks.items[0]?.i, 4);
 });
 
+
+await asyncTest('replay news caches one provider window per symbol/day and slices by clock', async () => {
+  clearReplayNewsCache();
+  let calls = 0;
+  const fetchFn = async () => {
+    calls++;
+    return {
+      ok: true, status: 200,
+      json: async () => ({
+        news: [
+          { id: 1, headline: 'Known 09:50', created_at: '2026-01-15T14:50:00Z', updated_at: '2026-01-15T14:50:00Z', url: 'https://x/1', symbols: ['BRK.B'], source: 'Src' },
+          { id: 2, headline: 'Known 10:03', created_at: '2026-01-15T15:03:00Z', updated_at: '2026-01-15T15:03:00Z', url: 'https://x/2', symbols: ['BRK.B'], source: 'Src' },
+          { id: 3, headline: 'Edited later', created_at: '2026-01-15T14:40:00Z', updated_at: '2026-01-15T15:06:00Z', url: 'https://x/3', symbols: ['BRK.B'], source: 'Src' },
+        ],
+        next_page_token: null,
+      }),
+    };
+  };
+  const keys = { keyId: 'test', secret: 'test' };
+  const at10 = await replayNews({ symbol: 'BRK-B', date: '2026-01-15', at: Date.parse('2026-01-15T15:00:00Z') / 1000, keys }, { fetchFn });
+  const at1005 = await replayNews({ symbol: 'BRK-B', date: '2026-01-15', at: Date.parse('2026-01-15T15:05:00Z') / 1000, keys }, { fetchFn });
+
+  assert.deepEqual(at10.stories.map((s) => s.title), ['Known 09:50']);
+  assert.deepEqual(at1005.stories.map((s) => s.title), ['Known 10:03', 'Known 09:50']);
+  assert.equal(calls, 1, 'same symbol/day must not refetch Alpaca');
+});
 
 test('decode: entities (also double-encoded), CDATA and tags', () => {
   assert.equal(decode('St. Louis Fed&apos;s Musalem'), "St. Louis Fed's Musalem");

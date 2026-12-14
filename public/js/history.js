@@ -53,6 +53,15 @@ export async function cryptoWindow(symbol, tf, from, count = 5000) {
   return { ...r, bars: r.bars.map(([time, open, high, low, close, volume]) => ({ time, open, high, low, close, volume })) };
 }
 
+/** Warms one historical Replay window in the same store/read path the real chart uses. */
+export function prefetchReplayHistory(symbol, tf, utcFrom, count, prepost = false, overnight = false, signal = null) {
+  if (!Number.isFinite(utcFrom) || !(count > 0)) return Promise.resolve(null);
+  return call('prefetch', {
+    symbol, tf, prepost: !!prepost, ...(overnight && { overnight: true }),
+    utcFrom: Math.floor(utcFrom), count: Math.floor(count),
+  }, signal).catch(() => null);
+}
+
 /** Opening a chart: its last months download quietly. */
 export function prefetchHistory(symbol, tf, prepost = false, overnight = false) {
   return call('prefetch', { symbol, tf, prepost: !!prepost, ...(overnight && { overnight: true }) }).then(() => watchDownloads()).catch(() => {});

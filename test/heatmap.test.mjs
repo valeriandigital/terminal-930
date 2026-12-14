@@ -1,6 +1,7 @@
 // Tests for the stock heatmap's layout and colours (public/js/heatmap.js).
 import assert from 'node:assert/strict';
 import { squarify, heatColor, groupBySector, layoutMap, tileCode, tileName } from '../public/js/heatmap.js';
+import { replayScreenerSpec } from '../public/js/replay-market.js';
 
 let failed = 0;
 const test = (name, fn) => {
@@ -65,6 +66,21 @@ test('groupBySector and layoutMap: largest stocks, grouped, labelled', () => {
   const tech = labels.find((l) => l.name === 'Technology');
   const aapl = tiles.find((t) => t.r.s === 'AAPL');
   assert.ok(aapl.y >= tech.y + 16 - 1e-6);
+});
+
+test('replay heatmap reuses the market snapshot bucket and its existing order', () => {
+  const point = { mode: 'intraday', date: '2026-01-15', at: 1768489320, sec: 10 * 3600 + 2 * 60 };
+  const later = { ...point, at: point.at + 120, sec: point.sec + 120 };
+  assert.equal(replayScreenerSpec(point, '5m').key, replayScreenerSpec(later, '5m').key);
+  assert.notEqual(replayScreenerSpec(point, '1m').key, replayScreenerSpec(later, '1m').key);
+
+  const rows = [
+    { s: 'A', sec: 'Tech', p: 100, av: 10 },
+    { s: 'B', sec: 'Tech', p: 50, av: 10 },
+    { s: 'C', sec: 'Finance', p: 20, av: 10 },
+  ]; // already sorted by p × av, like buildReplayScreener()
+  const groups = groupBySector(rows, { top: 2, presorted: true, size: (r) => r.p * r.av });
+  assert.deepEqual(groups.flatMap((g) => g.rows.map((r) => r.s)), ['A', 'B']);
 });
 
 test('tiles show the code local traders use', () => {

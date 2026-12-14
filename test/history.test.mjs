@@ -229,6 +229,41 @@ try {
     assert.match(result.error || '', /stale chart/);
   });
 
+  await ok('a Replay window prefetch shares its month fetch and is promoted by the real chart', async () => {
+    let calls = 0;
+    let priority = null;
+    let started;
+    let release;
+    const began = new Promise((r) => { started = r; });
+    const gate = new Promise((r) => { release = r; });
+    const base = fakeSource();
+    const src = {
+      first: base.first,
+      month: async (ym, signal, since, p) => {
+        calls++;
+        priority = p;
+        started();
+        await gate;
+        return base.month(ym, signal, since, p);
+      },
+    };
+    const { h } = make(src);
+    const from = T('2026-11-01T00:00:00Z');
+    const background = h.window(KEY, { from, count: 100, priority: { background: true } });
+    await began;
+    assert.equal(priority?.background, true);
+
+    const foreground = h.window(KEY, { from, count: 100 });
+    await Promise.resolve();
+    assert.equal(priority?.background, false, 'foreground promotes the shared background request');
+
+    release();
+    const [a, b] = await Promise.all([background, foreground]);
+    assert.equal(calls, 1, 'provider month is fetched once');
+    assert.equal(a.bars.length, 100);
+    assert.equal(b.bars.length, 100);
+  });
+
   await ok('opening a chart prefetches its last months quietly', async () => {
     const { h, src } = make();
     const job = await h.prefetch(KEY);

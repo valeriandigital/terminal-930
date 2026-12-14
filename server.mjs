@@ -18,11 +18,13 @@ import { buildReplayScreener } from './lib/screener-replay.mjs';
 import { ReplayScreenerData, replayPoint } from './lib/screener-replay-data.mjs';
 import { AdrStore, adr, adrFromRatios } from './lib/adr.mjs';
 import { parseFeed, buildNameIndex, buildStories, rankStories, CRYPTO } from './lib/news.mjs';
+import { replayNews } from './lib/replay-news.mjs';
 import { parseFomc, shapeEcon, shapeEarning, shapeEarnings } from './lib/calendar.mjs';
 import { MARKETS, MARKET_ORDER, FX_FALLBACK, usCountries, quoteCapUsd, shapeIntlEarnings, shapeListings, mergeMarkets } from './lib/markets.mjs';
 import { HEATMAP_MARKETS, heatmapMarket, marketStocks } from './lib/heatmap-markets.mjs';
 import { metalFutures } from './lib/search-aliases.mjs';
 import { optionsQuery, optionsBody } from './lib/options.mjs';
+import { replayOptionsChain } from './lib/replay-options.mjs';
 import { communityFile, isCommunityPath } from './lib/community.mjs';
 import { envProxy, onServerProxyChange, setServerProxy } from './lib/proxy.mjs';
 import { parseTf, yahooPlan, basePlan, aggregateSessions, sessionStart, overnightStart } from './public/js/timeframes.js';
@@ -454,7 +456,7 @@ function replayListYahooInfo(symbol, prepost) {
   };
 }
 
-async function yahooOlder({ symbol, tf, prepost, overnight = false, before, count, from, utcFrom = null, force, forward = false, signal = null }) {
+async function yahooOlder({ symbol, tf, prepost, overnight = false, before, count, from, utcFrom = null, force, forward = false, signal = null, priority = null }) {
   const t = parseTf(tf);
   const cfg = t && yahooPlan(t);
   if (!cfg || cfg.daily) return { bars: [], done: true, ask: null };
@@ -474,8 +476,8 @@ async function yahooOlder({ symbol, tf, prepost, overnight = false, before, coun
   const opts = { before: toUtc(before), from: fromUtc, force, signal };
   // forward: bars from the requested instant on (a replay far back plays through these), else the ones before `before`.
   const get = (key, n) => (forward
-    ? history.window(key, { from: opts.from, count: n, force, signal })
-    : history.older(key, { ...opts, count: n }));
+    ? history.window(key, { from: opts.from, count: n, force, signal, priority })
+    : history.older(key, { ...opts, count: n, priority }));
   let bars, r, alpError = null;
   let alp = alpacaKeyFor(symbol, info);
   if (alp) {
@@ -492,6 +494,7 @@ async function yahooOlder({ symbol, tf, prepost, overnight = false, before, coun
         from: forward ? opts.from : r.bars[0].time,
         force: true,
         signal,
+        priority,
       }).then((x) => x.bars, () => [])
       : [];
     const all = night.length ? [...r.bars, ...night.filter((b) => isUsOvernight(b.time))].sort((a, b) => a.time - b.time) : r.bars;
@@ -540,12 +543,23 @@ function downloadKey({ symbol, tf }) {
 }
 
 /** Opening a chart: its last months, quietly (and all of Yahoo's 1-minute bars for a 1-minute chart). */
-async function historyPrefetch({ symbol, tf, prepost, overnight }) {
+async function historyPrefetch({ symbol, tf, prepost, overnight, utcFrom = null, count = null }, signal = null) {
+  const [src, ticker] = String(symbol || '').split(':');
+  const t = parseTf(tf);
+
+  // Replay scanning warms exactly the same old-history window a real chart will request.
+  if (src === 'YAHOO' && t && !t.daily && Number.isFinite(Number(utcFrom)) && Number(count) > 0) {
+    await yahooOlder({
+      symbol: ticker, tf: t.id, prepost: !!prepost, overnight: !!overnight,
+      before: Date.now() / 1000 + DAY, count: Math.min(50000, Math.max(1, Math.floor(Number(count)))),
+      utcFrom: Number(utcFrom), forward: true, signal, priority: { background: true },
+    });
+    return;
+  }
+
   const key = downloadKey({ symbol, tf });
   if (key) await history.prefetch(key);
   if (key?.provider === 'alpaca' && prepost && overnight) await history.prefetch({ ...key, interval: ALPACA_NIGHT }); // 24/5
-  const [src, ticker] = String(symbol || '').split(':');
-  const t = parseTf(tf);
   if (src === 'YAHOO' && t && !t.daily && yahooPlan(t).interval === '1m' && history.settings.auto) yahooBackfill(ticker, !!prepost).catch(() => {});
 }
 
@@ -609,7 +623,20 @@ async function handleHistory(url, req, res) {
         await history.updateSettings(body);
         return sendPrivate(res, 200, await history.status());
       }
-      if (route === 'prefetch') { await historyPrefetch(body); return sendPrivate(res, 200, { ok: true }); }
+      if (route === 'prefetch') {
+        const controller = new AbortController();
+        const onClose = () => {
+          if (!res.writableEnded && !controller.signal.aborted) controller.abort(new Error('History prefetch request closed'));
+        };
+        res.once('close', onClose);
+        try {
+          await historyPrefetch(body, controller.signal);
+          if (controller.signal.aborted || res.destroyed) return;
+          return sendPrivate(res, 200, { ok: true });
+        } finally {
+          res.off('close', onClose);
+        }
+      }
       if (route === 'download') {
         const key = downloadKey(body);
         if (!key) return sendPrivate(res, 400, { error: 'This chart has no history to download' });
@@ -1761,6 +1788,22 @@ async function handleApi(url, req, res) {
       res.writeHead(200, { 'Content-Type': MIME['.json'], 'Content-Encoding': 'gzip', 'Cache-Control': 'no-store', ...CORS });
       return res.end(body);
     }
+    if (url.pathname === '/api/options/replay') {
+      const q = optionsQuery(p.get('symbol'), p.get('expiry'));
+      const date = p.get('date') || '';
+      const rawAt = p.get('at');
+      const at = rawAt == null || rawAt === '' ? null : Number(rawAt);
+      const spot = Number(p.get('spot'));
+      if (q.error || q.source !== 'yahoo' || !ISO_DAY.test(date) || !(spot > 0) || (rawAt && (!Number.isFinite(at) || at <= 0))) {
+        return sendJson(res, 400, { error: 'bad replay options request' });
+      }
+      if (!history) return sendJson(res, 409, { error: 'Downloaded history is required for options replay' });
+      await history.ready;
+      if (!history.settings.alpaca) return sendJson(res, 409, { error: 'Alpaca key is required for options replay' });
+      return sendJson(res, 200, await replayOptionsChain({
+        underlying: q.ticker, symbol: q.full, date, at, spot, expiry: q.expiry, keys: history.settings.alpaca,
+      }));
+    }
     // Option chains (lib/options.mjs): Yahoo for US stocks and ETFs, Deribit for BTC and ETH.
     if (url.pathname === '/api/options') {
       const q = optionsQuery(p.get('symbol'), p.get('expiry'));
@@ -1768,6 +1811,20 @@ async function handleApi(url, req, res) {
       const body = await optionsBody(q, { getYahooSession }); // gzipped JSON, cached per fetched chain
       res.writeHead(200, { 'Content-Type': MIME['.json'], 'Content-Encoding': 'gzip', 'Cache-Control': 'no-store', ...CORS });
       return res.end(body);
+    }
+    if (url.pathname === '/api/news/replay') {
+      const symbol = (p.get('symbol') || '').trim().toUpperCase();
+      const date = p.get('date') || '';
+      const rawAt = p.get('at');
+      const at = rawAt == null || rawAt === '' ? null : Number(rawAt);
+      if ((symbol && !/^[A-Z0-9.\-^=]{1,12}$/.test(symbol)) || !ISO_DAY.test(date)
+        || (rawAt && (!Number.isFinite(at) || at <= 0))) {
+        return sendJson(res, 400, { error: 'bad replay news request' });
+      }
+      if (!history) return sendJson(res, 409, { error: 'Downloaded history is required for news replay' });
+      await history.ready;
+      if (!history.settings.alpaca) return sendJson(res, 409, { error: 'Alpaca key is required for news replay' });
+      return sendJson(res, 200, await replayNews({ symbol, date, at, keys: history.settings.alpaca }));
     }
     if (url.pathname === '/api/news') {
       const symbol = (p.get('symbol') || '').trim().toUpperCase();

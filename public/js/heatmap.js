@@ -9,6 +9,7 @@ import { apiUrl, dataMode } from './env.js';
 import { $, esc, store, fixed } from './util.js';
 import { t, locale } from './i18n.js';
 import { appZone, instantText } from './time-display.js';
+import { replayScreenerCached, replayScreenerSnapshot, replayScreenerSpec } from './replay-market.js';
 
 /**
  * Periods: the row field, its button, its name, and the change that gets the strongest colour.
@@ -93,7 +94,6 @@ export function money(v, cur = 'USD', compact = false) {
 
 const SECTOR_LABEL = 16; // px of sector name above its tiles
 const REFRESH_MS = 60000;
-
 /**
  * Squarified treemap (Bruls, Huizing & van Wijk): lays out values (largest first works best) in a
  * rectangle as tiles close to square. Returns [{ x, y, w, h }] in the same order as values.
@@ -156,17 +156,31 @@ export function heatColor(v, max) {
   return `rgb(${STOPS.at(-1)[1].join(', ')})`;
 }
 
-/** The largest `top` stocks (with a market cap) grouped by sector: [{ name, value, rows }], biggest sector first. */
-export function groupBySector(rows, { top = 500, sector = '' } = {}) {
-  const largest = rows.filter((r) => r.m > 0).sort((a, b) => b.m - a.m).slice(0, top);
+const marketCapSize = (r) => r.m;
+const replaySize = (r) => r.p > 0 && (r.av ?? r.v) > 0 ? r.p * (r.av ?? r.v) : 0;
+/** The largest `top` stocks with a usable tile size, grouped by sector. */
+export function groupBySector(rows, { top = 500, sector = '', size = marketCapSize, presorted = false } = {}) {
+  let largest;
+  if (presorted) {
+    largest = [];
+    for (const r of rows) {
+      const value = size(r);
+      if (value > 0) largest.push({ r, value });
+      if (largest.length >= top) break;
+    }
+  } else {
+    largest = rows.map((r) => ({ r, value: size(r) })).filter((x) => x.value > 0)
+      .sort((a, b) => b.value - a.value).slice(0, top);
+  }
   const by = new Map();
-  for (const r of largest) {
+  for (const { r, value } of largest) {
     const name = r.sec || 'Other';
     if (sector && name !== sector) continue;
-    if (!by.has(name)) by.set(name, { name, value: 0, rows: [] });
+    if (!by.has(name)) by.set(name, { name, value: 0, rows: [], sizes: [] });
     const g = by.get(name);
-    g.value += r.m;
+    g.value += value;
     g.rows.push(r);
+    g.sizes.push(value);
   }
   return [...by.values()].sort((a, b) => b.value - a.value);
 }
@@ -181,7 +195,7 @@ export function layoutMap(groups, w, h) {
     const named = b.w > 70 && b.h > 44;
     const top = named ? SECTOR_LABEL : 0;
     if (named) labels.push({ name: g.name, x: b.x, y: b.y, w: b.w, sector: g.name });
-    const inner = squarify(g.rows.map((r) => r.m), b.x, b.y + top, b.w, b.h - top);
+    const inner = squarify(g.sizes || g.rows.map(marketCapSize), b.x, b.y + top, b.w, b.h - top);
     g.rows.forEach((r, ri) => tiles.push({ r, ...inner[ri] }));
   });
   return { tiles, labels };
@@ -229,9 +243,11 @@ const chartOf = (r) => (r.full === undefined ? `YAHOO:${r.s}` : r.full);
 export class HeatmapPanel {
   constructor({ onPick }) {
     this.onPick = onPick;
+    this.replayPoint = null;
+    this.replayRestore = null;
     this.el = $('#heatmap');
     this.body = $('#hm-body');
-    this.cache = new Map(); // market -> its last data, so switching back is instant
+    this.cache = new Map(); // live market -> its last data, so switching back is instant
     this.data = null;
     this.error = null;
     this.timer = null;
@@ -308,10 +324,56 @@ export class HeatmapPanel {
     this.tip.hidden = true;
     document.body.classList.remove('heatmap-open');
     clearTimeout(this.timer);
+    this.gen++;
     window.dispatchEvent(new Event('resize'));
   }
 
   toggle() { if (this.isOpen) this.close(); else this.open(); }
+
+  get replayResolution() { return store.get('screenerReplayResolution', '5m') === '1m' ? '1m' : '5m'; }
+
+  replayRequest(point = this.replayPoint) {
+    return replayScreenerSpec(point, this.replayResolution);
+  }
+
+  sourceKey() {
+    const replay = this.state.market === 'us' ? this.replayRequest() : null;
+    return replay ? `replay:${replay.key}` : `live:${this.state.market}`;
+  }
+
+  setReplayPoint(point) {
+    const next = point?.mode === 'eod' && point.date
+      ? point
+      : point?.mode === 'intraday' && point.date && Number.isFinite(point.at) && Number.isFinite(point.sec)
+        ? point : null;
+    const oldKey = this.sourceKey();
+
+    if (next && !this.replayPoint) {
+      this.replayRestore = { market: this.state.market, sector: this.state.sector };
+      Object.assign(this.state, { market: 'us', sector: '' });
+    }
+
+    this.replayPoint = next;
+    if (!next && this.replayRestore) {
+      Object.assign(this.state, this.replayRestore);
+      this.replayRestore = null;
+      this.save();
+    }
+
+    const newKey = this.sourceKey();
+    this.renderBar();
+    if (oldKey === newKey) return;
+
+    clearTimeout(this.timer);
+    this.gen++;
+    this.data = next
+      ? replayScreenerCached(next, this.replayResolution)
+      : (this.cache.get(newKey) || null);
+    this.error = null;
+    this.tip.hidden = true;
+    if (this.data) this.draw(); else if (this.isOpen) this.showLoading();
+    if (this.isOpen) this.load();
+  }
 
   showLoading() {
     const m = this.state.market;
@@ -328,40 +390,48 @@ export class HeatmapPanel {
     clearTimeout(this.timer);
     const gen = ++this.gen;
     const market = this.state.market;
+    const replay = market === 'us' ? this.replayRequest() : null;
+    const sourceKey = replay ? `replay:${replay.key}` : `live:${market}`;
     // Hidden (minimised or covered): no fetching or drawing until visibilitychange says it's back.
     this.stalled = document.hidden;
     if (this.stalled) return;
     try {
-      const r = await fetch(apiUrl(market === 'us' ? 'api/screener' : `api/heatmap?market=${encodeURIComponent(market)}`));
-      const j = await r.json().catch(() => null);
-      if (!r.ok || !j) throw new Error(j?.error || `HTTP ${r.status}`);
-      if (!Array.isArray(j.rows)) throw new Error(t('hm.badAnswer'));
-      this.cache.set(market, j);
+      let j;
+      if (replay) {
+        j = await replayScreenerSnapshot(this.replayPoint, this.replayResolution);
+      } else {
+        const path = market === 'us' ? 'api/screener' : `api/heatmap?market=${encodeURIComponent(market)}`;
+        const r = await fetch(apiUrl(path));
+        j = await r.json().catch(() => null);
+        if (!r.ok || !j) throw new Error(j?.error || `HTTP ${r.status}`);
+        if (!Array.isArray(j.rows)) throw new Error(t('hm.badAnswer'));
+        this.cache.set(sourceKey, j);
+      }
       if (document.hidden && gen === this.gen) { this.stalled = true; return; } // hidden meanwhile: draw it when shown
-      if (market === this.state.market) {
+      if (market === this.state.market && sourceKey === this.sourceKey()) {
         this.data = j;
         this.error = null;
         this.renderBar();
         this.draw();
       }
     } catch (e) {
-      if (market !== this.state.market) return;
+      if (market !== this.state.market || sourceKey !== this.sourceKey()) return;
       this.error = e.message || String(e);
       if (!this.data) this.showError(this.error);
       else this.draw(); // keep the map; the legend says the update failed
     }
-    if (!this.isOpen || gen !== this.gen) return;
+    if (!this.isOpen || gen !== this.gen || replay) return;
     const busy = this.data && this.data.tech && this.data.tech.done < this.data.tech.total;
     this.timer = setTimeout(() => this.load(), !this.data ? 30000 : busy && this.state.period !== 'c' ? 15000 : REFRESH_MS);
   }
 
-  save() { store.set('heatmap', this.state); }
+  save() { store.set('heatmap', this.replayRestore ? { ...this.state, ...this.replayRestore } : this.state); }
 
   setMarket(id) {
-    if (id === this.state.market || !MARKETS.some(([k]) => k === id)) return;
+    if ((this.replayPoint && id !== 'us') || id === this.state.market || !MARKETS.some(([k]) => k === id)) return;
     Object.assign(this.state, { market: id, sector: '' });
     this.save();
-    this.data = this.cache.get(id) || null;
+    this.data = this.cache.get(this.sourceKey()) || null;
     this.error = null;
     this.tip.hidden = true;
     this.renderBar();
@@ -392,18 +462,27 @@ export class HeatmapPanel {
     const sub = this.el.querySelector('.sc-sub');
     if (sub) {
       const d = this.data;
-      sub.textContent = st.market === 'us' ? t('hm.sub.us')
-        : this.isCrypto ? (d?.grouping === 'rank' ? t('hm.sub.cryptoRank') : t('hm.sub.cryptoCategory'))
-          : d?.capCur ? t('hm.sub.stocksCur', { cur: d.capCur }) : t('hm.sub.stocks');
+      if (this.replayPoint && st.market === 'us') {
+        const date = d?.snapshotDate || this.replayPoint.date || '';
+        const at = d?.snapshotAt;
+        const stamp = Number.isFinite(at)
+          ? `${date} ${instantText(at * 1000, 'America/New_York', locale)}`.trim()
+          : date;
+        sub.textContent = stamp ? `${t('app.status.replay')} · ${stamp}` : t('app.status.replay');
+      } else {
+        sub.textContent = st.market === 'us' ? t('hm.sub.us')
+          : this.isCrypto ? (d?.grouping === 'rank' ? t('hm.sub.cryptoRank') : t('hm.sub.cryptoCategory'))
+            : d?.capCur ? t('hm.sub.stocksCur', { cur: d.capCur }) : t('hm.sub.stocks');
+      }
     }
-    const key = [st.market, st.period, st.sector, this.top, words.all, [...ok].join()].join('|');
+    const key = [st.market, st.period, st.sector, this.top, !!this.replayPoint, words.all, [...ok].join()].join('|');
     if (key === this.barKey) return; // unchanged: don't rebuild (and close) an open menu
     this.barKey = key;
     const shown = this.period[0];
     const sizes = sizesFor(st.market);
     const option = ([k, name]) => `<option value="${k}"${st.market === k ? ' selected' : ''}>${esc(name)}</option>`;
     $('#hm-tools').innerHTML = `
-      <select class="select" data-f="market" aria-label="${esc(t('hm.market'))}" title="${esc(t('hm.market'))}">
+      <select class="select" data-f="market" aria-label="${esc(t('hm.market'))}" title="${esc(t('hm.market'))}"${this.replayPoint ? ' disabled' : ''}>
         <optgroup label="${esc(t('hm.stocks'))}">${MARKETS.filter(([k]) => k !== 'crypto').map(option).join('')}</optgroup>
         <optgroup label="${esc(t('hm.mkt.crypto'))}">${option(['crypto', t('hm.cryptoTop')])}</optgroup>
       </select>
@@ -467,8 +546,13 @@ export class HeatmapPanel {
     // The same server copy at the same size and settings draws the same map: keep the tiles.
     const drawKey = () => [st.market, this.data.updated, this.data.tech?.done, this.data.rows.length, w, h, key, max, top, st.sector, this.error].join('|');
     if (drawKey() === this.drawnKey && this.body.querySelector('.hm-map')) return;
-    let groups = groupBySector(this.data.rows, { top, sector: st.sector });
-    if (!groups.length && st.sector) { st.sector = ''; this.renderBar(); groups = groupBySector(this.data.rows, { top }); }
+    const size = this.replayPoint && st.market === 'us' ? replaySize : marketCapSize;
+    const presorted = !!this.replayPoint && st.market === 'us';
+    let groups = groupBySector(this.data.rows, { top, sector: st.sector, size, presorted });
+    if (!groups.length && st.sector) {
+      st.sector = ''; this.renderBar();
+      groups = groupBySector(this.data.rows, { top, size, presorted });
+    }
     this.drawnKey = drawKey();
     const { tiles, labels } = layoutMap(groups, w, h);
     this.tiles = tiles;
