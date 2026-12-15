@@ -33,6 +33,8 @@ import { History, ALPACA_NIGHT } from './lib/history.mjs';
 import { CryptocapStore } from './lib/cryptocap.mjs';
 import { monthOf } from './lib/history-store.mjs';
 import { alpacaSymbol, alpacaBars, nyOffset, inUsSession, isUsOvernight, isBinanceProvider, withOvernightBars } from './lib/history-sources.mjs';
+import { IbkrMarketData } from './lib/market-data/ibkr.mjs';
+import { ibkrChartBars, ibkrLastChartBar } from './lib/market-data/ibkr-bars.mjs';
 import os from 'node:os';
 
 // The app's version (package.json), reported by /api/health for the desktop app's update notice.
@@ -369,6 +371,7 @@ async function freshenTail(symbol, cfg, json, out, prepost) {
 // ---------------------------------------------------------------------------
 
 let history = null;
+let ibkrMarketData = null;
 // Crypto market cap and dominance (lib/cryptocap.mjs), kept next to the history when there is a data folder.
 let cryptocap = new CryptocapStore();
 const yahooInfo = new Map(); // symbol -> exchange/time-zone metadata from its last Yahoo chart
@@ -580,14 +583,17 @@ async function testAlpaca({ keyId, secret }) {
  * site can't send without a preflight this server refuses), any Origin is this server's, and the Host
  * is an address or localhost, never a name (a DNS-rebinding page can't pretend to be this server).
  */
-function trustedRequest(req) {
-  if (req.headers['x-wickline'] !== '1') return false;
+function trustedLocalOrigin(req) {
   const host = String(req.headers.host || '').toLowerCase();
   const hostname = host.replace(/:\d+$/, '');
   if (!(hostname === 'localhost' || /^\d{1,3}(\.\d{1,3}){3}$/.test(hostname) || /^\[[0-9a-f:.]+\]$/.test(hostname))) return false;
   const origin = req.headers.origin;
   if (!origin) return true;
   try { return new URL(origin).host.toLowerCase() === host; } catch { return false; }
+}
+
+function trustedRequest(req) {
+  return req.headers['x-wickline'] === '1' && trustedLocalOrigin(req);
 }
 
 function readJson(req, limit = 16384) {
@@ -606,6 +612,80 @@ function sendPrivate(res, status, body) {
   res.end(JSON.stringify(body));
 }
 
+async function ibkrStatus() {
+  if (!history) return { state: 'unavailable', connected: false };
+  await history.ready;
+  ibkrMarketData ||= new IbkrMarketData(history.settings.ibkr);
+  ibkrMarketData.configure(history.settings.ibkr);
+  return ibkrMarketData.status();
+}
+
+async function handleIbkrTest(req, res) {
+  if (!trustedRequest(req)) return sendPrivate(res, 403, { error: 'Forbidden' });
+  if (!history) return sendPrivate(res, 404, { error: 'Downloaded history is off on this server' });
+  try {
+    await history.ready;
+    ibkrMarketData ||= new IbkrMarketData(history.settings.ibkr);
+    ibkrMarketData.configure(history.settings.ibkr);
+    const status = await ibkrMarketData.testConnection();
+    return sendPrivate(res, 200, { ok: true, ...status });
+  } catch (e) {
+    return sendPrivate(res, 200, { ok: false, state: 'error', connected: false, error: e?.message || String(e) });
+  }
+}
+
+async function handleIbkrStream(url, req, res) {
+  // Native EventSource cannot add X-Wickline. Keep this endpoint strictly local/same-origin
+  // instead; unlike the public Yahoo endpoints it must never be exposed cross-origin.
+  if (!trustedLocalOrigin(req)) return sendPrivate(res, 403, { error: 'Forbidden' });
+  if (!history) return sendPrivate(res, 404, { error: 'Downloaded history is off on this server' });
+
+  const symbol = String(url.searchParams.get('symbol') || '').trim().toUpperCase();
+  const tfId = url.searchParams.get('tf') || '1m';
+  const tf = parseTf(tfId);
+  const prepost = url.searchParams.get('prepost') === '1';
+  if (!/^[A-Z0-9.-]{1,20}$/.test(symbol)) return sendPrivate(res, 400, { error: 'symbol required' });
+  if (!tf || tf.daily) return sendPrivate(res, 400, { error: 'IBKR live v1 supports intraday timeframes only' });
+
+  await history.ready;
+  ibkrMarketData ||= new IbkrMarketData(history.settings.ibkr);
+  ibkrMarketData.configure(history.settings.ibkr);
+
+  res.writeHead(200, {
+    'Content-Type': 'text/event-stream',
+    'Cache-Control': 'no-store',
+    Connection: 'keep-alive',
+    'X-Accel-Buffering': 'no',
+  });
+
+  let closed = false;
+  const send = (event, body) => {
+    if (closed || res.destroyed) return;
+    res.write(`event: ${event}\ndata: ${JSON.stringify(body)}\n\n`);
+  };
+
+  const unsubscribe = ibkrMarketData.subscribe(symbol, {
+    useRTH: !prepost,
+    onSeed: ({ bars }) => {
+      const shaped = ibkrChartBars(bars, tfId, prepost);
+      if (shaped.length) send('seed', { bars: shaped });
+    },
+    onBar: ({ bars }) => {
+      const bar = ibkrLastChartBar(bars, tfId, prepost);
+      if (bar) send('bar', { bar });
+    },
+    onStatus: (status) => send('status', status),
+    onError: (error) => send('status', { state: 'error', ...error }),
+  });
+
+  const ping = setInterval(() => send('ping', { at: Date.now() }), 20000);
+  req.on('close', () => {
+    closed = true;
+    clearInterval(ping);
+    unsubscribe();
+  });
+}
+
 async function handleHistory(url, req, res) {
   if (!trustedRequest(req)) return sendPrivate(res, 403, { error: 'Forbidden' });
   if (!history) return sendPrivate(res, 404, { error: 'Downloaded history is off on this server' });
@@ -621,7 +701,11 @@ async function handleHistory(url, req, res) {
           if (!test.ok) return sendPrivate(res, 200, { ...(await history.status()), alpacaError: test.error });
         }
         await history.updateSettings(body);
-        return sendPrivate(res, 200, await history.status());
+        if (body.ibkr) {
+          ibkrMarketData ||= new IbkrMarketData(history.settings.ibkr);
+          ibkrMarketData.configure(history.settings.ibkr);
+        }
+        return sendPrivate(res, 200, { ...(await history.status()), ibkrStatus: await ibkrStatus() });
       }
       if (route === 'prefetch') {
         const controller = new AbortController();
@@ -648,7 +732,7 @@ async function handleHistory(url, req, res) {
       if (route === 'delete') { await history.remove(body.symbol ? String(body.symbol) : null); return sendPrivate(res, 200, await history.status()); }
       return sendPrivate(res, 404, { error: 'Not found' });
     }
-    if (route === 'status') return sendPrivate(res, 200, await history.status());
+    if (route === 'status') return sendPrivate(res, 200, { ...(await history.status()), ibkrStatus: await ibkrStatus() });
     const forward = p.get('forward') === '1';
     const before = forward ? (num(p.get('before')) ?? Date.now() / 1000 + 86400) : num(p.get('before'));
     if (!Number.isFinite(before)) return sendPrivate(res, 400, { error: 'before required' });
@@ -1712,8 +1796,10 @@ function sendJson(res, status, body) {
 
 async function handleApi(url, req, res) {
   const p = url.searchParams;
-  if (url.pathname === '/api/health') return sendJson(res, 200, { app: 'wickline', version: VERSION, features: ['yahoo', 'stream', 'universe', 'screener', 'stock-screener', 'news', 'calendar', 'cryptocap', ...(history ? ['history'] : [])] });
+  if (url.pathname === '/api/health') return sendJson(res, 200, { app: 'wickline', version: VERSION, features: ['yahoo', 'stream', 'universe', 'screener', 'stock-screener', 'news', 'calendar', 'cryptocap', ...(history ? ['history', 'ibkr'] : [])] });
   if (url.pathname.startsWith('/api/history/')) return handleHistory(url, req, res);
+  if (url.pathname === '/api/ibkr/test') return handleIbkrTest(req, res);
+  if (url.pathname === '/api/ibkr/stream') return handleIbkrStream(url, req, res);
   if (url.pathname === '/api/yahoo/stream') return handleStream(url, req, res);
   try {
     const u = /^\/api\/universe\/(us-stocks|us-etfs)$/.exec(url.pathname);
@@ -1903,8 +1989,8 @@ async function handleRequest(req, res) {
 async function routeRequest(req, res) {
   let url;
   try { url = new URL(req.url, `http://${req.headers.host || 'localhost'}`); } catch { return sendJson(res, 400, { error: 'Bad request' }); }
-  const historyPost = req.method === 'POST' && url.pathname.startsWith('/api/history/');
-  if (req.method !== 'GET' && !historyPost) { res.writeHead(405); return res.end(); }
+  const privatePost = req.method === 'POST' && (url.pathname.startsWith('/api/history/') || url.pathname === '/api/ibkr/test');
+  if (req.method !== 'GET' && !privatePost) { res.writeHead(405); return res.end(); }
   if (url.pathname.startsWith('/api/')) return handleApi(url, req, res);
 
   let rel;
@@ -1930,6 +2016,7 @@ export function startServer({ port = PORT, host = HOST, dataDir = null } = {}) {
   replayScreenerSeq++;
   if (dataDir && !cryptocap.file) cryptocap = new CryptocapStore({ dir: dataDir });
   if (dataDir && !history) history = new History({ dir: dataDir, sources: { yahoo: { first: async () => null, month: null } } });
+  if (dataDir && !ibkrMarketData) ibkrMarketData = new IbkrMarketData();
   return new Promise((resolve, reject) => {
     const server = http.createServer(handleRequest);
     server.once('error', reject);
