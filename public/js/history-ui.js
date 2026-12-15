@@ -155,6 +155,9 @@ function wireSettings() {
       sayIbkr(err.message, 'err');
     }
   });
+  for (const id of ['#set-ibkr-host', '#set-ibkr-port', '#set-ibkr-client']) {
+    $(id).addEventListener('change', () => saveHistorySettings({ ibkr: ibkrFields() }).then(fill).catch((err) => sayIbkr(err.message, 'err')));
+  }
 
   $('#set-hist-auto').addEventListener('change', (e) => saveHistorySettings({ auto: e.target.checked }).then(fill).catch(() => {}));
   $('#set-hist-cap').addEventListener('change', (e) => saveHistorySettings({ capGB: Number(e.target.value) }).then(fill).catch(() => {}));
