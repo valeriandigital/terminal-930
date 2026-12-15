@@ -467,6 +467,21 @@
             <option value="1">1 GB</option><option value="2">2 GB</option><option value="5">5 GB</option><option value="10">10 GB</option><option value="20">20 GB</option><option value="50">50 GB</option>
           </select></label>
           <p class="form-note"><span id="set-hist-used"></span> <button type="button" id="set-hist-delete" class="link-btn" data-i18n="hist.set.deleteAll">Delete all</button></p>
+
+          <div class="set-sec">US stocks live data</div>
+          <label><span>Provider</span><select id="set-live-provider" class="field">
+            <option value="yahoo">Yahoo Finance</option>
+            <option value="ibkr">Interactive Brokers</option>
+          </select></label>
+          <div id="set-ibkr" hidden>
+            <p class="form-note">Read-only market data from a local TWS or IB Gateway. Enable socket API access in IBKR first. TWS ports: paper 7497, live 7496. Gateway: paper 4002, live 4001.</p>
+            <label><span>Host</span><input id="set-ibkr-host" class="field" autocomplete="off" spellcheck="false" value="127.0.0.1"></label>
+            <label><span>Port</span><input id="set-ibkr-port" class="field" type="number" min="1" max="65535" step="1" value="7497"></label>
+            <label><span>Client ID</span><input id="set-ibkr-client" class="field" type="number" min="0" max="2147483647" step="1" value="930"></label>
+            <p class="form-note set-alpaca-row"><span id="set-ibkr-status"></span><span class="spacer"></span><button type="button" id="set-ibkr-test" class="btn-ghost">Test connection</button></p>
+            <p class="form-note">Experimental v1: IBKR owns the recent intraday/live block only. Deep history and Market Replay stay on the existing Alpaca/local pipeline; no orders are sent to IBKR.</p>
+          </div>
+
           <div class="set-sec" data-i18n="hist.set.alpaca">Alpaca (US stocks)</div>
           <p class="form-note" data-i18n-html="hist.set.alpacaNote">With a free <a href="https://alpaca.markets" target="_blank" rel="noopener">Alpaca</a> account, US stock charts go back to 2016 in 1-minute bars. The key is kept on this computer and sent only to Alpaca.</p>
           <label><span data-i18n="hist.set.keyId">Key ID</span><input id="set-alpaca-id" class="field" autocomplete="off" spellcheck="false"></label>
