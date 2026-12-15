@@ -10,7 +10,7 @@
 //  FORMULA   a formula of other symbols (GC=F/SI=F), computed from their feeds — see formula.js
 
 import { apiUrl, dataMode } from './env.js';
-import { historyReady, cryptoOlder, cryptoWindow, yahooOlder, prefetchHistory, prefetchReplayHistory } from './history.js';
+import { historyReady, historyStatus, cryptoOlder, cryptoWindow, yahooOlder, prefetchHistory, prefetchReplayHistory } from './history.js';
 import { YahooDirectStream } from './yahoo-direct.js';
 import { tdBars, tdSearch, tdQuotes } from './twelvedata.js';
 import { store } from './util.js';
@@ -691,6 +691,9 @@ class YahooFeed {
     this.closed = false;
     this.server = false;
     this.historyController = new AbortController();
+    this.liveProvider = 'yahoo';
+    this.ibkrEligible = false;
+    this.ibkrEventSource = null;
   }
 
   url(live) {
@@ -711,6 +714,10 @@ class YahooFeed {
     this.initialCacheKey = null;
     let res;
     const history = this.server && !this.tf.daily && await historyReady();
+    if (history && !this.replay) {
+      const s = await historyStatus().catch(() => null);
+      this.liveProvider = s?.liveProvider === 'ibkr' ? 'ibkr' : 'yahoo';
+    }
 
     if (history && Number.isFinite(this.replay?.clock)) {
       // Replay asks directly for the historical window it needs and skips the normal latest-chart
@@ -746,6 +753,8 @@ class YahooFeed {
     }
     this.tzOffset = res.meta?.tzOffset || 0;
     this.sessionOpen = Number.isFinite(res.meta?.sessionOpen) ? res.meta.sessionOpen : null;
+    this.ibkrEligible = this.server && !this.replay && !this.tf.daily && this.liveProvider === 'ibkr'
+      && res.meta?.currency === 'USD' && /EQUITY|ETF/.test(res.meta?.type || '');
 
     // Live intraday charts quietly warm recent history. Replay already loaded its exact old window above.
     if (history) {
@@ -817,7 +826,56 @@ class YahooFeed {
     return res.bars.filter((b) => b.time < firstTime);
   }
 
+  subscribeIbkr({ bars, status, extended }) {
+    const p = new URLSearchParams({
+      symbol: this.ticker,
+      tf: this.tf.id,
+      prepost: this.ext ? '1' : '0',
+    });
+    const es = new EventSource(apiUrl(`api/ibkr/stream?${p}`));
+    this.ibkrEventSource = es;
+    let seeded = false;
+
+    const payload = (e) => {
+      try { return JSON.parse(e.data); } catch { return null; }
+    };
+    es.addEventListener('seed', (e) => {
+      if (this.closed) return;
+      const data = payload(e);
+      if (!data?.bars?.length) return;
+      seeded = true;
+      extended?.(null);
+      bars(data.bars);
+      status('live');
+    });
+    es.addEventListener('bar', (e) => {
+      if (this.closed) return;
+      const data = payload(e);
+      if (!data?.bar) return;
+      seeded = true;
+      extended?.(null);
+      bars([data.bar]);
+      status('live');
+    });
+    es.addEventListener('status', (e) => {
+      if (this.closed) return;
+      const data = payload(e);
+      if (data?.state === 'live' || data?.state === 'ready' || data?.state === 'connected') status('live');
+      else if (data?.state === 'connecting') status('connecting');
+      else if (data?.state === 'error' || data?.state === 'disconnected') status('error');
+    });
+    es.onerror = () => {
+      if (!this.closed) status(seeded ? 'error' : 'error');
+    };
+    status('connecting');
+  }
+
   subscribe({ bars, tick, status, extended }) {
+    if (this.ibkrEligible) {
+      this.subscribeIbkr({ bars, status, extended });
+      return;
+    }
+
     let streaming = false;
     const quiet = (ms = 90000) => {
       clearTimeout(this.quietTimer);
@@ -881,6 +939,8 @@ class YahooFeed {
     if (!this.historyController.signal.aborted) this.historyController.abort(new Error('Yahoo feed closed'));
     clearTimeout(this.timer);
     clearTimeout(this.quietTimer);
+    this.ibkrEventSource?.close();
+    this.ibkrEventSource = null;
     this.unsub?.();
   }
 }
