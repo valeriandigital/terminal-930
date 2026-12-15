@@ -105,7 +105,7 @@ The test is deliberately stronger than a TCP connection check: it asks IBKR for 
 - 5m, 15m, 30m, 1h, 2h and 4h are derived from that same canonical 1-minute IBKR series.
 - Regular-hours charts use 09:30-16:00 New York time.
 - Extended-hours charts use 04:00-20:00 New York time.
-- Multiple charts of the same symbol/session mode share one IBKR subscription.
+- Multiple charts of the same symbol share one canonical IBKR subscription; RTH and extended-hours views are filtered from that same 1-minute stream.
 - If IBKR disconnects, Terminal 930 reports an error/stale state instead of silently switching the live chart back to Yahoo.
 - Daily/weekly/monthly charts and Market Replay are unchanged.
 - The existing 20:00-04:00 overnight pipeline is not replaced by this first IBKR validation branch.
