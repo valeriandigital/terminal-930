@@ -2,9 +2,12 @@
 
 > Terminal 930 is based on the Wickline core. This plan describes a Terminal 930 adapter and does not propose replacing the upstream historical architecture.
 
-Status: **planned, not implemented**  
+Status: **experimental provider + UI implemented on `feat/ibkr-live-data`; persistence/handoff pending live validation**  
 Decision date: **2026-12-12**  
+Implementation started: **2026-12-15**  
 Scope: Terminal 930, US stocks and ETFs, live/intraday market data.
+
+Validation/setup instructions: [ibkr-live-data-test.md](./ibkr-live-data-test.md).
 
 This document fixes the architectural decision for adding Interactive Brokers market data without replacing Terminal 930's existing deep-history and Market Replay pipeline.
 
