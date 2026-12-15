@@ -311,7 +311,13 @@ try {
   await ok('settings are saved; the Alpaca secret never comes back out', async () => {
     const { h, dir } = make();
     const pub = await h.updateSettings({ capGB: 5, alpaca: { keyId: 'PKABCDEFGH12', secret: 'topsecret' } });
-    assert.deepEqual(pub, { auto: true, capGB: 5, alpaca: { keyId: 'PKAB…12' } });
+    assert.deepEqual(pub, {
+      auto: true,
+      capGB: 5,
+      alpaca: { keyId: 'PKAB…12' },
+      liveProvider: 'yahoo',
+      ibkr: { host: '127.0.0.1', port: 7497, clientId: 930 },
+    });
     assert.ok(!JSON.stringify(await h.status()).includes('topsecret'));
     const again = new History({ dir, sources: {}, now: () => NOW });
     await again.ready;
