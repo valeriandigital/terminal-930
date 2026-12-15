@@ -627,7 +627,7 @@ async function handleIbkrTest(req, res) {
     await history.ready;
     ibkrMarketData ||= new IbkrMarketData(history.settings.ibkr);
     ibkrMarketData.configure(history.settings.ibkr);
-    const status = await ibkrMarketData.testConnection();
+    const status = await ibkrMarketData.testMarketData();
     return sendPrivate(res, 200, { ok: true, ...status });
   } catch (e) {
     return sendPrivate(res, 200, { ok: false, state: 'error', connected: false, error: e?.message || String(e) });
