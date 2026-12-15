@@ -665,7 +665,9 @@ async function handleIbkrStream(url, req, res) {
   };
 
   const unsubscribe = ibkrMarketData.subscribe(symbol, {
-    useRTH: !prepost,
+    // Keep one canonical extended-hours 1m stream per symbol. RTH charts filter that same
+    // stream to 09:30-16:00 instead of consuming a second IBKR historical/live request.
+    useRTH: false,
     onSeed: ({ bars }) => {
       const shaped = ibkrChartBars(bars, tfId, prepost);
       if (shaped.length) send('seed', { bars: shaped });
