@@ -1,0 +1,20 @@
+name: IBKR branch tests
+
+on:
+  push:
+    branches:
+      - feat/ibkr-live-data
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-node@v5
+        with:
+          node-version: 22
+      - run: npm ci
+      - run: npm test
