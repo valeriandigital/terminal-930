@@ -5,7 +5,7 @@
 import { t, locale } from './i18n.js';
 import { esc } from './util.js';
 import { askConfirm } from './confirm-dialog.js';
-import { historyReady, historyStatus, onHistoryStatus, watchDownloads, cancelDownload, deleteHistory, saveHistorySettings, formatBytes } from './history.js';
+import { historyReady, historyStatus, onHistoryStatus, watchDownloads, cancelDownload, deleteHistory, saveHistorySettings, testIbkr, formatBytes } from './history.js';
 
 const $ = (s) => document.querySelector(s);
 const active = (j) => j.state === 'queued' || j.state === 'running';
@@ -80,6 +80,25 @@ function fill(s) {
   if (![...cap.options].some((o) => o.value === String(s.capGB))) cap.add(new Option(`${s.capGB} GB`, String(s.capGB)));
   cap.value = String(s.capGB);
   $('#set-hist-used').textContent = t('hist.set.used', { size: formatBytes(s.totalBytes || 0, locale), cap: `${s.capGB} GB` });
+
+  const liveProvider = s.liveProvider === 'ibkr' ? 'ibkr' : 'yahoo';
+  $('#set-live-provider').value = liveProvider;
+  $('#set-ibkr').hidden = liveProvider !== 'ibkr';
+  $('#set-ibkr-host').value = s.ibkr?.host || '127.0.0.1';
+  $('#set-ibkr-port').value = String(s.ibkr?.port || 7497);
+  $('#set-ibkr-client').value = String(s.ibkr?.clientId ?? 930);
+  const ibkrSt = $('#set-ibkr-status');
+  if (s.ibkrStatus?.connected) {
+    ibkrSt.textContent = `Connected to IBKR · ${s.ibkrStatus.host}:${s.ibkrStatus.port}`;
+    ibkrSt.className = 'ok';
+  } else if (s.ibkrStatus?.error) {
+    ibkrSt.textContent = s.ibkrStatus.error;
+    ibkrSt.className = 'err';
+  } else {
+    ibkrSt.textContent = liveProvider === 'ibkr' ? 'Not connected yet' : '';
+    ibkrSt.className = '';
+  }
+
   $('#set-alpaca-id').value = '';
   $('#set-alpaca-secret').value = '';
   $('#set-alpaca-id').placeholder = s.alpaca?.keyId || '';
@@ -105,6 +124,38 @@ function wireSettings() {
   if (wired) return;
   wired = true;
   const say = (text, cls = '') => { const st = $('#set-alpaca-status'); st.textContent = text; st.className = cls; };
+  const sayIbkr = (text, cls = '') => { const st = $('#set-ibkr-status'); st.textContent = text; st.className = cls; };
+  const ibkrFields = () => ({
+    host: $('#set-ibkr-host').value.trim() || '127.0.0.1',
+    port: Number($('#set-ibkr-port').value) || 7497,
+    clientId: Math.max(0, Math.floor(Number($('#set-ibkr-client').value) || 0)),
+  });
+
+  $('#set-live-provider').addEventListener('change', async (e) => {
+    const liveProvider = e.target.value === 'ibkr' ? 'ibkr' : 'yahoo';
+    try {
+      const s = await saveHistorySettings({ liveProvider, ...(liveProvider === 'ibkr' ? { ibkr: ibkrFields() } : {}) });
+      fill(s);
+      window.dispatchEvent(new Event('wickline:live-provider'));
+    } catch (err) {
+      sayIbkr(err.message, 'err');
+    }
+  });
+
+  $('#set-ibkr-test').addEventListener('click', async () => {
+    sayIbkr('Connecting…');
+    try {
+      const saved = await saveHistorySettings({ ibkr: ibkrFields() });
+      fill(saved);
+      sayIbkr('Connecting…');
+      const result = await testIbkr();
+      if (result.ok && result.connected) sayIbkr(`Connected · ${result.host}:${result.port}`, 'ok');
+      else sayIbkr(result.error || 'Could not connect to IBKR', 'err');
+    } catch (err) {
+      sayIbkr(err.message, 'err');
+    }
+  });
+
   $('#set-hist-auto').addEventListener('change', (e) => saveHistorySettings({ auto: e.target.checked }).then(fill).catch(() => {}));
   $('#set-hist-cap').addEventListener('change', (e) => saveHistorySettings({ capGB: Number(e.target.value) }).then(fill).catch(() => {}));
   $('#set-hist-delete').addEventListener('click', async () => {
