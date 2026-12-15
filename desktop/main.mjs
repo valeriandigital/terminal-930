@@ -18,11 +18,9 @@ const isMac = process.platform === 'darwin';
 // drawings, scripts and settings (stored by the page) are still there next time.
 const PREFERRED_PORT = 41573;
 const BG = '#0F0F11';
-const PROFILE_NAME = 'Terminal 930';
 
-// Keep Terminal 930 distinct from the upstream Wickline app even when running from source.
-// The packaged productName already matches this; setting it explicitly also keeps dev runs consistent.
-app.setName(PROFILE_NAME);
+// Keep development runs separate from upstream Wickline (userData and the single-instance lock).
+app.setName('Terminal 930');
 
 // Automated check used by developers: starts hidden, records what loaded, saves a screenshot, quits.
 const SMOKE = process.env.WICKLINE_SMOKE_TEST === '1';
@@ -33,50 +31,23 @@ if (SMOKE) {
   app.setPath('userData', profile);
 }
 
-// Freeze Electron's original profile path before selecting the Terminal 930 profile. It may point
-// to an older Wickline profile on machines that used this fork before the rename.
-const DEFAULT_USER_DATA = app.getPath('userData');
-const APP_DATA_DIR = app.getPath('appData');
-
-// The Windows portable build keeps its data next to the .exe. If a Wickline portable profile is
-// present, copy it once instead of renaming it: the original Wickline must remain usable in parallel.
+// The Windows portable build keeps its data (charts, settings, downloaded history) in a
+// "Terminal 930-data" folder next to the .exe, so the app and its data move together. The first
+// start copies what an installed Terminal 930 kept in the usual profile folder.
 const PORTABLE_DIR = process.env.PORTABLE_EXECUTABLE_DIR;
 if (PORTABLE_DIR && !SMOKE) {
   const dir = path.join(PORTABLE_DIR, 'Terminal 930-data');
-  const legacy = path.join(PORTABLE_DIR, 'Wickline-data');
   try {
     if (!existsSync(dir)) {
       const tmp = `${dir}.partial`;
       rmSync(tmp, { recursive: true, force: true });
       mkdirSync(tmp, { recursive: true });
-      copyProfile(existsSync(legacy) ? legacy : DEFAULT_USER_DATA, tmp);
+      copyProfile(app.getPath('userData'), tmp);
       renameSync(tmp, dir); // only a finished copy is used
     }
     app.setPath('userData', dir);
   } catch (e) {
     console.warn(`Keeping the usual profile folder: ${PORTABLE_DIR} can't be written to (${e.code || e.message}).`);
-  }
-} else if (!SMOKE) {
-  // Installed and development builds always use their own explicit profile. This prevents
-  // Terminal 930 and upstream Wickline from sharing settings, downloaded history or Chromium data.
-  const dir = path.join(APP_DATA_DIR, PROFILE_NAME);
-  const legacy = [
-    DEFAULT_USER_DATA,
-    path.join(APP_DATA_DIR, 'Wickline'),
-    path.join(APP_DATA_DIR, 'wickline'),
-  ].find((candidate) => candidate !== dir && existsSync(candidate));
-
-  try {
-    if (!existsSync(dir)) {
-      const tmp = `${dir}.partial`;
-      rmSync(tmp, { recursive: true, force: true });
-      mkdirSync(tmp, { recursive: true });
-      if (legacy) copyProfile(legacy, tmp);
-      renameSync(tmp, dir);
-    }
-    app.setPath('userData', dir);
-  } catch (e) {
-    console.warn(`Keeping the default profile folder: ${dir} could not be prepared (${e.code || e.message}).`);
   }
 }
 
