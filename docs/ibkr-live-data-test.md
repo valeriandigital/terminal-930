@@ -57,12 +57,14 @@ https://www.interactivebrokers.com/support/faq/content/live-data-provided-paper-
 
 Paper TWS is the safest validation target.
 
-1. Start **Trader Workstation** and log into Paper Trading.
+1. Start **Trader Workstation** and log into **Paper Trading** for the first validation.
 2. Open **File -> Global Configuration -> API -> Settings** (Classic TWS: Edit -> Global Configuration).
 3. Check **Enable ActiveX and Socket Clients**.
-4. Verify **Socket Port**.
-5. For this validation branch, leave **Read-Only API enabled**. Terminal 930 needs market data only and contains no IBKR order-placement path. Read-only mode is an extra guard against trading through this API connection.
+4. Follow IBKR's current TWS API setup guidance and **uncheck Read-Only API** for this first connection test.
+5. Verify **Socket Port**.
 6. Optionally restrict connections to localhost / add `127.0.0.1` as a trusted address.
+
+Terminal 930's IBKR adapter itself is still read-only: it contains no order-placement path. Testing through Paper TWS keeps the broker side safe while matching IBKR's current API connection instructions. After market-data validation we can separately verify whether the current TWS build serves all required data with the API Read-Only checkbox enabled before using a live session.
 
 Default ports:
 
