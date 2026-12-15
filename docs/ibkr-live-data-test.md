@@ -33,9 +33,10 @@ Prices and eligibility can change; verify them in Client Portal before confirmin
 3. Under **Trading Platform**, open **Market Data Subscriptions**.
 4. Choose **Configure** next to Subscriptions.
 5. Under United States / equities, subscribe to Network A, Network B and Network C above.
-6. Review and confirm.
+6. Complete/accept the **Market Data API Acknowledgement** and make sure API market-data access is enabled for the user.
+7. Review and confirm.
 
-IBKR requires the appropriate account funding/equity and exchange classification for paid market-data subscriptions.
+IBKR requires an API-capable **IBKR Pro** account, the appropriate account funding/equity and exchange classification for paid market-data subscriptions. For a standard individual account the current minimum equity requirement is USD 500 (or equivalent), in addition to the subscription cost.
 
 ## If we test through Paper Trading
 
