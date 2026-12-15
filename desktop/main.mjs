@@ -19,6 +19,9 @@ const isMac = process.platform === 'darwin';
 const PREFERRED_PORT = 41573;
 const BG = '#0F0F11';
 
+// Keep development runs separate from upstream Wickline (userData and the single-instance lock).
+app.setName('Terminal 930');
+
 // Automated check used by developers: starts hidden, records what loaded, saves a screenshot, quits.
 const SMOKE = process.env.WICKLINE_SMOKE_TEST === '1';
 if (SMOKE) {
@@ -30,15 +33,11 @@ if (SMOKE) {
 
 // The Windows portable build keeps its data (charts, settings, downloaded history) in a
 // "Terminal 930-data" folder next to the .exe, so the app and its data move together. The first
-// start copies what an earlier version kept in the usual profile folder. Where the .exe sits in
-// a folder that can't be written to, the usual profile is used as before.
+// start copies what an installed Terminal 930 kept in the usual profile folder.
 const PORTABLE_DIR = process.env.PORTABLE_EXECUTABLE_DIR;
 if (PORTABLE_DIR && !SMOKE) {
   const dir = path.join(PORTABLE_DIR, 'Terminal 930-data');
-  const legacy = path.join(PORTABLE_DIR, 'Wickline-data');
   try {
-    // v1.0 keeps an existing portable profile without copying a potentially large history cache.
-    if (!existsSync(dir) && existsSync(legacy)) renameSync(legacy, dir);
     if (!existsSync(dir)) {
       const tmp = `${dir}.partial`;
       rmSync(tmp, { recursive: true, force: true });
