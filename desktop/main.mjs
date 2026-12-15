@@ -12,7 +12,7 @@ import { setupProxy } from './proxy.mjs';
 import { setupUpdater } from './updater.mjs';
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
-const ICON = path.join(HERE, '..', 'build', 'icon.png');
+const ICON = path.join(HERE, '..', 'build', process.platform === 'win32' ? 'icon.ico' : 'icon.png');
 const isMac = process.platform === 'darwin';
 // A fixed port keeps the page's address the same between launches, so saved charts,
 // drawings, scripts and settings (stored by the page) are still there next time.
@@ -155,6 +155,15 @@ function createMainWindow() {
     title: 'Terminal 930', icon: ICON, backgroundColor: BG, show: false,
     webPreferences,
   });
+  if (process.platform === 'win32') {
+    // Official Electron taskbar metadata for development and packaged Windows builds.
+    // appId keeps Terminal 930 separate from upstream Wickline; appIconPath supplies our taskbar icon.
+    win.setAppDetails({
+      appId: 'io.github.valeriandigital.terminal930',
+      appIconPath: ICON,
+      appIconIndex: 0,
+    });
+  }
   if (s.maximized) win.maximize();
   win.once('ready-to-show', () => { if (!SMOKE) win.show(); });
   for (const ev of ['resize', 'move', 'close']) win.on(ev, () => saveState(win));
