@@ -4,6 +4,12 @@ All notable Terminal 930 changes are recorded here.
 
 Terminal 930 uses semantic versioning for its own releases. Wickline upstream versions are tracked separately in [UPSTREAM.md](UPSTREAM.md).
 
+## 1.0.1 — 2026-12-15
+
+- Added the Terminal 930 application icon and consistent desktop window branding.
+- Kept Terminal 930 user data separate from upstream Wickline so both apps can run side by side.
+- Fixed SHA-256 checksum rendering in GitHub release notes.
+
 ## 1.0.0 — 2026-12-14
 
 First Terminal 930 release.

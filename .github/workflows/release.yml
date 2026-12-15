@@ -161,7 +161,7 @@ jobs:
             echo
             while read -r h file; do
               file="${file#\*}"
-              echo "- `$file`: `$h`"
+              printf -- '- `%s`: `%s`\n' "$file" "$h"
             done < SHA256SUMS.txt
           } >> notes.md
 
