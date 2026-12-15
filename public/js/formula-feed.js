@@ -3,7 +3,7 @@
 // chart like any other feed: loadInitial, loadOlder, subscribe, close.
 
 import { t } from './i18n.js';
-import { formulaOf, formulaLabel, joinBars, barKey, upsertBars, applyTick, formulaBar, decimalsFor } from './formula.js';
+import { formulaOf, formulaLabel, joinBars, barKey, upsertBars, replaceBarTail, applyTick, formulaBar, decimalsFor } from './formula.js';
 
 // The worst state of the legs is the formula's.
 const STATUS_RANK = ['live', 'polling', 'connecting', 'reconnecting', 'error'];
@@ -114,7 +114,7 @@ export class FormulaFeed {
   }
 
   /** The formula's candles from key `from` on (the ones a leg's change touched). */
-  emitFrom(from) {
+  emitFrom(from, options = null) {
     if (this.closed || !this.cb || from == null) return;
     const base = this.legs[0];
     const out = [];
@@ -132,12 +132,18 @@ export class FormulaFeed {
       const bar = formulaBar(this.ast, row, b.time, this.daily ? b.utcTime : key);
       if (bar) out.push(bar);
     }
-    if (out.length) this.cb.bars(out.reverse());
+    if (out.length) this.cb.bars(out.reverse(), options);
   }
 
-  onLegBars(i, updates) {
+  onLegBars(i, updates, options = null) {
     const leg = this.legs[i];
     if (this.closed || !updates?.length) return;
+    if (Number.isFinite(options?.replaceFrom)) {
+      leg.bars = replaceBarTail(leg.bars, updates, options.replaceFrom);
+      this.index(leg);
+      this.emitFrom(this.keyOf(leg, updates[0]), options);
+      return;
+    }
     const first = upsertBars(leg.bars, updates);
     if (first == null) return;
     let from = Infinity;
@@ -162,7 +168,7 @@ export class FormulaFeed {
   subscribe(cb) {
     this.cb = cb;
     this.legs.forEach((leg, i) => leg.feed.subscribe({
-      bars: (b) => this.onLegBars(i, b),
+      bars: (b, options) => this.onLegBars(i, b, options),
       tick: (x) => this.onLegTick(i, x),
       status: (s) => { leg.status = s; if (!this.closed) cb.status(this.status()); },
       extended: () => {}, // a leg's extended-hours price isn't the formula's

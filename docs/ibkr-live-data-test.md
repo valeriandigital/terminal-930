@@ -102,7 +102,11 @@ The test is deliberately stronger than a TCP connection check: it asks IBKR for 
 ## What the branch currently does
 
 - Existing Yahoo/Alpaca/local data remains the deep-history and Market Replay pipeline.
-- For eligible live **USD US stocks/ETFs**, IBKR seeds a recent one-week 1-minute `TRADES` block.
+- For eligible live **USD US stocks/ETFs**, IBKR requests two calendar weeks of 1-minute `TRADES`,
+  discards the oldest possibly partial New York session, and seeds the remaining complete-session block.
+- The in-memory handoff starts exactly at 09:30 ET (RTH) or 04:00 ET (extended). From that boundary
+  onward the chart removes the Yahoo/Alpaca tail and uses only IBKR bars; OHLCV is never blended and a
+  newer base-provider bar is not retained ahead of a delayed IBKR seed.
 - `keepUpToDate=true` keeps the unfinished 1-minute bar updated.
 - 5m, 15m, 30m, 1h, 2h and 4h are derived from that same canonical 1-minute IBKR series.
 - Regular-hours charts use 09:30-16:00 New York time.
@@ -111,6 +115,8 @@ The test is deliberately stronger than a TCP connection check: it asks IBKR for 
 - If IBKR disconnects, Terminal 930 reports an error/stale state instead of silently switching the live chart back to Yahoo.
 - Daily/weekly/monthly charts and Market Replay are unchanged.
 - The existing 20:00-04:00 overnight pipeline is not replaced by this first IBKR validation branch.
+  Turn the separate **24/5** mode off while validating IBKR; the chart shows an error instead of
+  silently claiming an IBKR live stream that does not cover the overnight session.
 
 ## Validation checklist before any merge to main
 
@@ -135,7 +141,7 @@ Check:
 
 This branch is for proving data quality and operational reliability before we make IBKR authoritative in production.
 
-The permanent local **handoff boundary** described in `docs/ibkr-market-data-plan.md` is not enabled yet. During this validation stage, Terminal 930 requests a fresh recent IBKR seed when a live subscription starts and overlays that recent block on the existing chart. Once the live test is successful, the next step is to persist closed IBKR bars locally and establish the immutable per-symbol handoff boundary.
+The permanent local **handoff boundary** described in `docs/ibkr-market-data-plan.md` is not enabled yet. During this validation stage, Terminal 930 establishes a fresh session-aligned in-memory boundary whenever a live subscription starts. The chart replaces its whole recent tail at that boundary rather than merging providers bar-by-bar. Once the live test is successful, the next step is to persist closed IBKR bars locally and make that per-symbol boundary immutable across launches.
 
 Also, `keepUpToDate` is bar streaming rather than tick-by-tick Time & Sales. IBKR updates the unfinished bar every few seconds. That is ideal for validating stable chart candles, but it is not intended to reproduce every individual trade at sub-second timing. If later we need tick-accurate entry monitoring, add a separate tick-by-tick layer without changing the historical/replay architecture.
 

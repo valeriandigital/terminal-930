@@ -159,9 +159,10 @@ test('live: overnight trades build candles only with 24/5 (else the price line)'
 
 test('chart: overnight bars that arrive after live candles fill the gap (only when the feed says lateBars)', () => {
   const cv = readFileSync(new URL('../public/js/chart-view.js', import.meta.url), 'utf8');
-  const body = cv.slice(cv.indexOf('  applyBars(newBars) {'), cv.indexOf('  markDirty(i) {'));
+  const body = cv.slice(cv.indexOf('  applyBars('), cv.indexOf('  markDirty(i) {'));
   const sameBar = (a, b) => a.time === b.time && a.open === b.open && a.high === b.high && a.low === b.low && a.close === b.close && a.volume === b.volume;
-  const proto = new Function('sameBar', `return { ${body}, ${cv.slice(cv.indexOf('  indexOfTime(t) {'), cv.indexOf('return -1;', cv.indexOf('  indexOfTime(t) {')) + 10)} } };`)(sameBar);
+  const replaceBarTail = () => { throw new Error('not used by this test'); };
+  const proto = new Function('sameBar', 'replaceBarTail', `return { ${body}, ${cv.slice(cv.indexOf('  indexOfTime(t) {'), cv.indexOf('return -1;', cv.indexOf('  indexOfTime(t) {')) + 10)} } };`)(sameBar, replaceBarTail);
   const m = (t, v = 1) => bar(t, 0, { volume: v });
   const run = (lateBars) => {
     // History to 6:37, then candles from live trades at 6:53 and 6:54; the refresh brings 6:30-6:41.

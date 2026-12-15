@@ -427,6 +427,20 @@ export function upsertBars(bars, updates) {
   return first;
 }
 
+/**
+ * Replace an authoritative provider-owned tail without blending OHLC or retaining newer bars from
+ * the previous provider. `from` may precede the first replacement bar when the new source has no
+ * trade at the session open; that gap must stay visible instead of being filled by the old source.
+ */
+export function replaceBarTail(bars, replacement, from = replacement?.[0]?.time) {
+  if (!Number.isFinite(from)) return bars;
+  const next = [];
+  upsertBars(next, replacement);
+  let cut = 0;
+  while (cut < bars.length && bars[cut].time < from) cut++;
+  return bars.slice(0, cut).concat(next.filter((b) => b.time >= from));
+}
+
 /** Start of the bar a trade at chart time t belongs to, given the last bar's start (as the chart does it). */
 export function bucketFor(tf, t, lastTime, own = null) {
   const o = own?.(t, lastTime);

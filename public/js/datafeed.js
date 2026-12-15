@@ -693,6 +693,7 @@ class YahooFeed {
     this.historyController = new AbortController();
     this.liveProvider = 'yahoo';
     this.ibkrEligible = false;
+    this.ibkrBlockedByOvernight = false;
     this.ibkrEventSource = null;
   }
 
@@ -753,8 +754,12 @@ class YahooFeed {
     }
     this.tzOffset = res.meta?.tzOffset || 0;
     this.sessionOpen = Number.isFinite(res.meta?.sessionOpen) ? res.meta.sessionOpen : null;
-    this.ibkrEligible = this.server && !this.replay && !this.tf.daily && this.liveProvider === 'ibkr'
+    const ibkrInstrument = this.server && !this.replay && !this.tf.daily && this.liveProvider === 'ibkr'
       && res.meta?.currency === 'USD' && /EQUITY|ETF/.test(res.meta?.type || '');
+    // The existing 20:00-04:00 source is deliberately outside IBKR v1. Never show an IBKR "live"
+    // state while silently dropping that session; the user can turn 24/5 off for the IBKR stream.
+    this.ibkrBlockedByOvernight = ibkrInstrument && this.night;
+    this.ibkrEligible = ibkrInstrument && !this.night;
 
     // Live intraday charts quietly warm recent history. Replay already loaded its exact old window above.
     if (history) {
@@ -834,7 +839,6 @@ class YahooFeed {
     });
     const es = new EventSource(apiUrl(`api/ibkr/stream?${p}`));
     this.ibkrEventSource = es;
-    let seeded = false;
 
     const payload = (e) => {
       try { return JSON.parse(e.data); } catch { return null; }
@@ -843,16 +847,14 @@ class YahooFeed {
       if (this.closed) return;
       const data = payload(e);
       if (!data?.bars?.length) return;
-      seeded = true;
       extended?.(null);
-      bars(data.bars);
+      bars(data.bars, { replaceFrom: data.replaceFrom });
       status('live');
     });
     es.addEventListener('bar', (e) => {
       if (this.closed) return;
       const data = payload(e);
       if (!data?.bar) return;
-      seeded = true;
       extended?.(null);
       bars([data.bar]);
       status('live');
@@ -865,12 +867,17 @@ class YahooFeed {
       else if (data?.state === 'error' || data?.state === 'disconnected') status('error');
     });
     es.onerror = () => {
-      if (!this.closed) status(seeded ? 'error' : 'error');
+      if (!this.closed) status('error');
     };
     status('connecting');
   }
 
   subscribe({ bars, tick, status, extended }) {
+    if (this.ibkrBlockedByOvernight) {
+      extended?.(null);
+      status('error');
+      return;
+    }
     if (this.ibkrEligible) {
       this.subscribeIbkr({ bars, status, extended });
       return;

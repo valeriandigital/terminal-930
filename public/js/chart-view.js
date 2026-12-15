@@ -38,6 +38,7 @@ import { SessionOpenLines } from './custom/session-open-lines.js';
 import { TradingHud } from './custom/trading-hud.js';
 import { futureTimes } from './future-times.js';
 import { clampPosition } from './favorite-tools.js';
+import { replaceBarTail } from './formula.js';
 
 const DAY = 86400;
 const REPLAY_POSITION_KEY = 'replayBarPosition';
@@ -2090,7 +2091,12 @@ export class ChartView {
       entry.error = null;
       this.renderCompare(entry);
       feed.subscribe({
-        bars: (b) => {
+        bars: (b, options) => {
+          if (Number.isFinite(options?.replaceFrom)) {
+            entry.bars = replaceBarTail(entry.bars, b, options.replaceFrom);
+            this.markDirty(this.bars.length - 1);
+            return;
+          }
           for (const nb of b) {
             const last = entry.bars[entry.bars.length - 1];
             if (!last || nb.time > last.time) entry.bars.push(nb);
@@ -2246,7 +2252,7 @@ export class ChartView {
       this.hooks.onChange?.(this);
       if (!this.replay) {
         f.subscribe({
-          bars: (b) => { if (this.feed === f && !this.timeframeWindow) this.applyBars(b); },
+          bars: (b, options) => { if (this.feed === f && !this.timeframeWindow) this.applyBars(b, options); },
           tick: (t) => { if (this.feed === f && !this.timeframeWindow) this.applyTick(t); },
           status: (s) => { if (this.feed === f) this.setStatus(s); },
           extended: (x) => { if (this.feed === f && !this.timeframeWindow) this.setExtended(x); },
@@ -2569,8 +2575,13 @@ export class ChartView {
   }
 
   /** Official bars (from a poll or the exchange's bar stream). Reconciles with tick-built bars. */
-  applyBars(newBars) {
+  applyBars(newBars, options = null) {
     if (this.replay || !this.bars.length || !newBars?.length) return;
+    if (Number.isFinite(options?.replaceFrom)) {
+      this.bars = replaceBarTail(this.bars, newBars, options.replaceFrom);
+      this.renderAll(false);
+      return;
+    }
     const first = newBars[0].time;
     // New bars that start long after the history ends mean the history was an old copy (issue #7):
     // gluing them on would hide the missing weeks. Load the history again instead (once per

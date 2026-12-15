@@ -34,7 +34,7 @@ import { CryptocapStore } from './lib/cryptocap.mjs';
 import { monthOf } from './lib/history-store.mjs';
 import { alpacaSymbol, alpacaBars, nyOffset, inUsSession, isUsOvernight, isBinanceProvider, withOvernightBars } from './lib/history-sources.mjs';
 import { IbkrMarketData } from './lib/market-data/ibkr.mjs';
-import { ibkrChartBars, ibkrLastChartBar } from './lib/market-data/ibkr-bars.mjs';
+import { ibkrChartSeed, ibkrLastChartBar } from './lib/market-data/ibkr-bars.mjs';
 import os from 'node:os';
 
 // The app's version (package.json), reported by /api/health for the desktop app's update notice.
@@ -669,8 +669,8 @@ async function handleIbkrStream(url, req, res) {
     // stream to 09:30-16:00 instead of consuming a second IBKR historical/live request.
     useRTH: false,
     onSeed: ({ bars }) => {
-      const shaped = ibkrChartBars(bars, tfId, prepost);
-      if (shaped.length) send('seed', { bars: shaped });
+      const seed = ibkrChartSeed(bars, tfId, prepost);
+      if (seed.bars.length) send('seed', seed);
     },
     onBar: ({ bars }) => {
       const bar = ibkrLastChartBar(bars, tfId, prepost);
