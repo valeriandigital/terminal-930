@@ -80,6 +80,18 @@ export const deleteHistory = (symbol = null) => call('delete', symbol ? { symbol
 export const saveHistorySettings = (patch) => call('settings', patch).then((s) => { publish(s); return s; });
 export const historyStatus = () => call('status');
 
+/** Tests the currently saved local TWS / IB Gateway connection. */
+export async function testIbkr() {
+  const r = await fetch(apiUrl('api/ibkr/test'), {
+    method: 'POST',
+    headers: { ...HEADERS, 'Content-Type': 'application/json' },
+    body: '{}',
+  });
+  const j = await r.json().catch(() => null);
+  if (!r.ok) throw Object.assign(new Error(j?.error || `HTTP ${r.status}`), { status: r.status });
+  return j;
+}
+
 // --- watching downloads: the status is polled while any runs, and sent to the listeners ---------
 
 const listeners = new Set();
