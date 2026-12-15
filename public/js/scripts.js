@@ -4,8 +4,7 @@ import { uid } from './util.js';
 import { sanitizeResult } from './script-sanitize.js';
 import { usesUtcTime } from './script-time.js';
 import { t } from './i18n.js';
-import { appVersion } from './env.js';
-import { cleanVersion } from './script-version.js';
+import { cleanVersion, WICKLINE_COMPAT_VERSION } from './script-version.js';
 
 const KEY = 'wickline.scripts';
 const TIMEOUT_MS = 3000;
@@ -157,8 +156,8 @@ class ScriptEngine {
     const k = key == null || key === '' ? codeKey(src) : `script:${key}`;
     return new Promise((resolve, reject) => {
       // The bars are packed now, so a run that has to wait for a worker still uses the bars of this moment.
-      // Every run knows this app's version, so a script's `requires` is checked wherever it runs.
-      const runCtx = { ...ctx, appVersion: appVersion() };
+      // Community-script `requires` follows Wickline's API version, not Terminal 930's product version.
+      const runCtx = { ...ctx, appVersion: WICKLINE_COMPAT_VERSION };
       this.dispatch(k, { id: ++this.seq, code: src, data: packBars(bars, usesUtcTime(src)), inputs, ctx: runCtx, timeoutMs, resolve, reject });
     });
   }

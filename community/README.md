@@ -1,5 +1,7 @@
 # Community scripts
 
+> **Terminal 930 compatibility:** Terminal 930 currently shares this upstream Wickline Community library. Publishing from Terminal 930 opens the Wickline repository, so scripts stay available to users of both projects.
+
 Indicators and strategies shared by Wickline users. The desktop app lists them in **Indicators → Community**, where one click adds a script to your chart. The website version lists them too, but you add them in the desktop app (see below).
 
 - `index.json`: the list (name, author, description, tags, likes). The app reads this.

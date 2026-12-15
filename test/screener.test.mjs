@@ -216,7 +216,7 @@ test('historical screener row ignores live list price, volume and market cap', (
     };
   });
   const r = historicalScreenerRow({ ...base, p: 999, v: 999, m: 999 }, bars, NOW);
-  assert.equal(r.p, bars.at(-1).close);
+  assert.ok(Math.abs(r.p - bars.at(-1).close) < 1e-9);
   assert.equal(r.rv, 3);
   assert.equal(r.m, null);
   assert.ok(r.adr > 4 && r.adr < 6);

@@ -1,7 +1,7 @@
 {
   "name": "wickline",
-  "version": "0.1.24",
-  "description": "Free, open-source charting platform: desktop app or static site. Live crypto, stocks, forex, 100 indicators, your own JavaScript indicators and strategies with backtesting and a community library, drawing tools, alerts and option chains.",
+  "version": "1.0.0",
+  "description": "Terminal 930 is an open-source trading and market-replay terminal for chart study, stock screening, simulated trading, multi-chart workflows, historical options/news context, indicators and backtesting.",
   "license": "MIT",
   "type": "module",
   "private": false,
@@ -38,12 +38,16 @@
     "node": ">=22"
   },
   "keywords": [
-    "charts",
+    "terminal",
     "trading",
-    "candlestick",
-    "crypto",
+    "market-replay",
     "stocks",
-    "technical-analysis"
+    "screener",
+    "charts",
+    "candlestick",
+    "technical-analysis",
+    "backtesting",
+    "options"
   ],
   "dependencies": {
     "electron-updater": "6.8.12",
@@ -54,11 +58,11 @@
     "electron-builder": "^26.18.0",
     "lightweight-charts": "^5.3.0"
   },
-  "author": "Wickline contributors",
+  "author": "Terminal 930 contributors",
   "build": {
-    "appId": "io.github.wickline.desktop",
-    "productName": "Wickline",
-    "copyright": "Wickline contributors · MIT License",
+    "appId": "io.github.valeriandigital.terminal930",
+    "productName": "Terminal 930",
+    "copyright": "Terminal 930 contributors · Based on Wickline · MIT License",
     "directories": {
       "output": "dist",
       "buildResources": "build"
@@ -84,11 +88,10 @@
       "oneClick": false,
       "perMachine": false,
       "allowToChangeInstallationDirectory": true,
-      "artifactName": "${productName}-for-Windows-Setup-${version}.${ext}"
+      "artifactName": "Terminal-930-for-Windows-Setup-${version}.${ext}"
     },
     "portable": {
-      "artifactName": "${productName}-for-Windows-Portable-${version}.${ext}",
-      "splashImage": "build/portable-splash.bmp"
+      "artifactName": "Terminal-930-for-Windows-Portable-${version}.${ext}"
     },
     "mac": {
       "target": [
@@ -104,7 +107,7 @@
       "icon": "build/icon.png",
       "identity": "-",
       "hardenedRuntime": false,
-      "artifactName": "${productName}-Mac-${arch}-${version}.${ext}"
+      "artifactName": "Terminal-930-Mac-${arch}-${version}.${ext}"
     },
     "linux": {
       "target": [
@@ -112,16 +115,21 @@
         "deb"
       ],
       "category": "Office",
-      "maintainer": "Wickline contributors",
+      "maintainer": "Terminal 930 contributors",
       "icon": "build/icon.png",
-      "artifactName": "${productName}-Linux-${version}.${ext}"
+      "artifactName": "Terminal-930-Linux-${version}.${ext}"
     },
     "publish": [
       {
         "provider": "github",
-        "owner": "keptaduona",
-        "repo": "wickline"
+        "owner": "valeriandigital",
+        "repo": "terminal-930"
       }
     ]
+  },
+  "homepage": "https://github.com/valeriandigital/terminal-930",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/valeriandigital/terminal-930.git"
   }
 }

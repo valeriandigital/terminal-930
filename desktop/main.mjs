@@ -1,4 +1,4 @@
-// Wickline desktop app (Electron).
+// Terminal 930 desktop app (Electron).
 // Runs the built-in server on this computer — so stocks, ETFs, forex and futures work without
 // any key, using the user's own internet connection — and shows the app in its own window.
 
@@ -29,13 +29,16 @@ if (SMOKE) {
 }
 
 // The Windows portable build keeps its data (charts, settings, downloaded history) in a
-// "Wickline-data" folder next to the .exe, so the app and its data move together. The first
+// "Terminal 930-data" folder next to the .exe, so the app and its data move together. The first
 // start copies what an earlier version kept in the usual profile folder. Where the .exe sits in
 // a folder that can't be written to, the usual profile is used as before.
 const PORTABLE_DIR = process.env.PORTABLE_EXECUTABLE_DIR;
 if (PORTABLE_DIR && !SMOKE) {
-  const dir = path.join(PORTABLE_DIR, 'Wickline-data');
+  const dir = path.join(PORTABLE_DIR, 'Terminal 930-data');
+  const legacy = path.join(PORTABLE_DIR, 'Wickline-data');
   try {
+    // v1.0 keeps an existing portable profile without copying a potentially large history cache.
+    if (!existsSync(dir) && existsSync(legacy)) renameSync(legacy, dir);
     if (!existsSync(dir)) {
       const tmp = `${dir}.partial`;
       rmSync(tmp, { recursive: true, force: true });
@@ -63,7 +66,7 @@ function copyProfile(from, to) {
 }
 
 if (!app.requestSingleInstanceLock()) app.quit();
-app.setAppUserModelId('io.github.wickline.desktop'); // desktop notifications on Windows
+app.setAppUserModelId('io.github.valeriandigital.terminal930'); // desktop notifications on Windows
 
 let origin = null;
 let mainWindow = null;
@@ -87,14 +90,14 @@ async function startLocalServer() {
 
 /** The app can't start: say why, in the system's language, instead of closing without a word. */
 async function showStartError(e) {
-  console.error('Wickline could not start:', e);
+  console.error('Terminal 930 could not start:', e);
   let dict = {};
   try {
     const { langFromLocale } = await import('../public/js/i18n.js');
     dict = (await import(`../public/js/lang/${langFromLocale(app.getLocale())}.js`)).default;
   } catch { /* English below */ }
-  const title = dict['desk.startFail.title'] || 'Wickline could not start';
-  const msg = (dict['desk.startFail.msg'] || 'Something stopped Wickline from starting, so it has to close.\n\n{error}\n\nIf this keeps happening, please report it with this message at github.com/keptaduona/wickline/issues')
+  const title = dict['desk.startFail.title'] || 'Terminal 930 could not start';
+  const msg = (dict['desk.startFail.msg'] || 'Something stopped Terminal 930 from starting, so it has to close.\n\n{error}\n\nIf this keeps happening, please report it with this message at github.com/valeriandigital/terminal-930')
     .replace('{error}', String(e?.stack || e?.message || e).split('\n').slice(0, 4).join('\n'));
   if (SMOKE) console.log(`Error box: ${title} | ${msg.replace(/\n+/g, ' / ')}`); // automated check: no window to click away
   else dialog.showErrorBox(title, msg);
@@ -121,7 +124,7 @@ function createMainWindow() {
   const win = new BrowserWindow({
     width: s.width || 1440, height: s.height || 900, x: s.x, y: s.y,
     minWidth: 820, minHeight: 560,
-    title: 'Wickline', icon: ICON, backgroundColor: BG, show: false,
+    title: 'Terminal 930', icon: ICON, backgroundColor: BG, show: false,
     webPreferences,
   });
   if (s.maximized) win.maximize();

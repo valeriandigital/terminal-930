@@ -1,115 +1,170 @@
-# Builds the desktop app for Windows, macOS and Linux and attaches the installers to a
-# GitHub release. To release: set "version" in package.json (e.g. 0.2.0), commit, then
-#   git tag v0.2.0 && git push origin v0.2.0
-# A draft release appears under Releases with the files; review it and press Publish.
+# Terminal 930 desktop CI and releases.
 #
-# The six downloads are attached, named for who they're for, with the update files the Windows
-# installer and the Linux AppImage use to update themselves (desktop/updater.mjs). GitHub lists release files
-# alphabetically, so the names put the Apple-silicon Mac and Windows builds first; the release
-# notes (.github/release-notes.md) open with a table of which file to pick.
+# - Every push to main runs tests and compiles Windows, macOS and Linux packages.
+#   Those CI builds are intentionally NOT stored as Actions artifacts.
+# - A vX.Y.Z tag (or manual run on that tag) builds the same packages, uploads them
+#   directly to a draft GitHub Release, adds checksums, and publishes only after all jobs pass.
 name: Build desktop apps
 
 on:
   push:
+    branches: [main]
     tags: ['v*']
   workflow_dispatch:
 
 permissions:
   contents: write
 
+concurrency:
+  group: desktop-build-${{ github.ref }}
+  cancel-in-progress: true
+
 jobs:
-  # One draft release first, so the three build jobs below all upload to the same one
-  # instead of racing to create their own.
-  draft:
+  test:
+    if: ${{ !(github.event_name == 'push' && github.ref == 'refs/heads/main' && contains(github.event.head_commit.message, '[repo-reset]')) }}
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
-      - name: Create the draft release (if it doesn't exist yet)
-        env:
-          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-        run: |
-          V="$(node -p "require('./package.json').version")"
-          sed -e "s/{version}/$V/g" -e "s#{repo}#$GITHUB_REPOSITORY#g" .github/release-notes.md > notes.md
-          gh release view "v$V" >/dev/null 2>&1 || gh release create "v$V" --draft --title "Wickline v$V" --notes-file notes.md
-
-  build:
-    needs: draft
-    strategy:
-      fail-fast: false
-      matrix:
-        os: [windows-latest, macos-latest, ubuntu-latest]
-    runs-on: ${{ matrix.os }}
-    steps:
-      - uses: actions/checkout@v4
-      # No dependency cache: release builds start clean, so nothing another workflow left in the
-      # repo's Actions cache can end up in the installers.
-      - uses: actions/setup-node@v4
+      - uses: actions/checkout@v5
+      - uses: actions/setup-node@v5
         with:
           node-version: 22
       - run: npm ci
       - run: npm test
-      - name: Build
+
+  draft:
+    if: ${{ startsWith(github.ref, 'refs/tags/v') }}
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-node@v5
+        with:
+          node-version: 22
+
+      - name: Validate release version
+        shell: bash
+        run: |
+          V="$(node -p "require('./package.json').version")"
+          test "$GITHUB_REF_NAME" = "v$V" || {
+            echo "Tag $GITHUB_REF_NAME does not match package.json version $V"
+            exit 1
+          }
+
+      - name: Create draft release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        shell: bash
+        run: |
+          V="$(node -p "require('./package.json').version")"
+          sed -e "s/{version}/$V/g" -e "s#{repo}#$GITHUB_REPOSITORY#g" .github/release-notes.md > notes.md
+          gh release view "v$V" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1 || \
+            gh release create "v$V" --repo "$GITHUB_REPOSITORY" --draft \
+              --title "Terminal 930 v$V" --notes-file notes.md
+
+  build:
+    needs: draft
+    if: ${{ always() && (needs.draft.result == 'success' || needs.draft.result == 'skipped') && !(github.event_name == 'push' && github.ref == 'refs/heads/main' && contains(github.event.head_commit.message, '[repo-reset]')) }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-latest, macos-15-intel, ubuntu-latest]
+    runs-on: ${{ matrix.os }}
+
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-node@v5
+        with:
+          node-version: 22
+
+      - run: npm ci
+
+      - name: Build desktop packages
         shell: bash
         run: npx electron-builder --publish never
         env:
-          # No paid Apple certificate: the Mac app is ad-hoc signed ("identity": "-" in package.json).
-          # Apple silicon refuses an app with no signature at all and calls it "damaged".
           CSC_IDENTITY_AUTO_DISCOVERY: false
-      - name: Check the Mac apps are signed
-        if: runner.os == 'macOS'
+
+      - name: Check macOS app signatures
+        if: ${{ runner.os == 'macOS' }}
         shell: bash
         run: |
-          for app in dist/mac*/Wickline.app; do
+          for app in dist/mac*/"Terminal 930.app"; do
             codesign --verify --deep --strict --verbose=2 "$app"
             codesign -dv "$app" 2>&1 | grep -q 'Signature=adhoc'
             echo "$app: signed"
           done
-      - name: Attach the downloads to the release
-        shell: bash
+
+      - name: Upload release files
+        if: ${{ startsWith(github.ref, 'refs/tags/v') }}
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        shell: bash
         run: |
           V="$(node -p "require('./package.json').version")"
           cd dist
-          # Mac builds: name them by processor.
-          if [ -f "Wickline-Mac-arm64-$V.dmg" ]; then mv "Wickline-Mac-arm64-$V.dmg" "Wickline-for-Mac-Apple-Silicon-$V.dmg"; fi
-          if [ -f "Wickline-Mac-x64-$V.dmg" ]; then mv "Wickline-Mac-x64-$V.dmg" "Wickline-Intel-Mac-$V.dmg"; fi
-          # The downloads, and the update files of the two builds that update themselves (desktop/updater.mjs):
-          # latest.yml and the installer's .blockmap (Windows), latest-linux.yml (the AppImage). Not the Mac's.
+
+          if [ -f "Terminal-930-Mac-arm64-$V.dmg" ]; then
+            mv "Terminal-930-Mac-arm64-$V.dmg" "Terminal-930-for-Mac-Apple-Silicon-$V.dmg"
+          fi
+          if [ -f "Terminal-930-Mac-x64-$V.dmg" ]; then
+            mv "Terminal-930-Mac-x64-$V.dmg" "Terminal-930-Intel-Mac-$V.dmg"
+          fi
+
           shopt -s nullglob
           files=(*.exe *.dmg *.AppImage *.deb *Setup*.exe.blockmap)
-          # Plain names stay in the list even when missing (only patterns drop out): add them only if there.
-          for f in latest.yml latest-linux.yml; do if [ -f "$f" ]; then files+=("$f"); fi; done
-          if [ ${#files[@]} -eq 0 ]; then echo "No build files found"; exit 1; fi
-          ls -l "${files[@]}"
+          for f in latest.yml latest-linux.yml; do
+            if [ -f "$f" ]; then files+=("$f"); fi
+          done
+
+          if [ ${#files[@]} -eq 0 ]; then
+            echo "No desktop packages found"
+            exit 1
+          fi
+
           gh release upload "v$V" "${files[@]}" --clobber --repo "$GITHUB_REPOSITORY"
 
-  # After all three builds: a SHA-256 for every download, as SHA256SUMS.txt and at the end of the
-  # release notes (with a VirusTotal link for each), so anyone can check a file is the one built here.
-  checksums:
-    needs: build
+  publish:
+    needs: [test, build]
+    if: ${{ startsWith(github.ref, 'refs/tags/v') && needs.test.result == 'success' && needs.build.result == 'success' }}
     runs-on: ubuntu-latest
+
     steps:
-      - uses: actions/checkout@v4
-      - name: Add SHA-256 checksums to the release
+      - uses: actions/checkout@v5
+      - uses: actions/setup-node@v5
+        with:
+          node-version: 22
+
+      - name: Add checksums and publish release
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        shell: bash
         run: |
           V="$(node -p "require('./package.json').version")"
-          mkdir dl && cd dl
-          gh release download "v$V" --repo "$GITHUB_REPOSITORY" --pattern '*.exe' --pattern '*.dmg' --pattern '*.AppImage' --pattern '*.deb'
+          mkdir dl
+          cd dl
+
+          gh release download "v$V" --repo "$GITHUB_REPOSITORY" \
+            --pattern '*.exe' \
+            --pattern '*.dmg' \
+            --pattern '*.AppImage' \
+            --pattern '*.deb'
+
           sha256sum -- * > SHA256SUMS.txt
-          cat SHA256SUMS.txt
           gh release upload "v$V" SHA256SUMS.txt --clobber --repo "$GITHUB_REPOSITORY"
-          # Re-runs replace the section instead of adding a second one.
-          gh release view "v$V" --repo "$GITHUB_REPOSITORY" --json body -q .body | sed '/^## Checksums (SHA-256)/,$d' > notes.md
+
+          gh release view "v$V" --repo "$GITHUB_REPOSITORY" --json body -q .body \
+            | sed '/^## Checksums (SHA-256)/,$d' > notes.md
+
           {
+            echo
             echo '## Checksums (SHA-256)'
             echo
-            echo 'Every file is built by GitHub Actions straight from the public code. To check a download, compare its SHA-256 with this list (Windows: `certutil -hashfile <file> SHA256`; Mac and Linux: `shasum -a 256 <file>`), or look it up on VirusTotal:'
+            echo 'Every file below was built by GitHub Actions from this public repository.'
             echo
-            while read -r h f; do f="${f#\*}"; echo "- \`$f\`: \`$h\` ([VirusTotal](https://www.virustotal.com/gui/file/$h))"; done < SHA256SUMS.txt
-            echo
-            echo "Code signing policy and privacy: https://github.com/$GITHUB_REPOSITORY#code-signing-policy"
+            while read -r h file; do
+              file="${file#\*}"
+              echo "- `$file`: `$h`"
+            done < SHA256SUMS.txt
           } >> notes.md
-          gh release edit "v$V" --repo "$GITHUB_REPOSITORY" --notes-file notes.md
+
+          gh release edit "v$V" --repo "$GITHUB_REPOSITORY" \
+            --notes-file notes.md --draft=false --latest

@@ -1,4 +1,4 @@
-// OPTIONAL Wickline server. The app in public/ is a static site that runs anywhere without it.
+// OPTIONAL Terminal 930 server. The app in public/ is a static site that runs anywhere without it.
 // Running this adds keyless stock data: it relays Yahoo Finance (which blocks direct browser
 // requests from other sites), the live Yahoo price stream, Yahoo screeners and live Nasdaq lists.
 // The app detects it automatically (GET /api/health).
@@ -576,7 +576,7 @@ async function testAlpaca({ keyId, secret }) {
 }
 
 /**
- * History requests come only from Wickline's own page: they carry X-Wickline (which a page on another
+ * History requests come only from Terminal 930's own page: they carry X-Wickline (which a page on another
  * site can't send without a preflight this server refuses), any Origin is this server's, and the Host
  * is an address or localhost, never a name (a DNS-rebinding page can't pretend to be this server).
  */
@@ -600,7 +600,7 @@ function readJson(req, limit = 16384) {
   });
 }
 
-/** Like sendJson, without the open CORS header: only Wickline's own page reads these. */
+/** Like sendJson, without the open CORS header: only Terminal 930's own page reads these. */
 function sendPrivate(res, status, body) {
   res.writeHead(status, { 'Content-Type': MIME['.json'], 'Cache-Control': 'no-store' });
   res.end(JSON.stringify(body));
@@ -1696,7 +1696,7 @@ function handleStream(url, req, res) {
 // HTTP
 // ---------------------------------------------------------------------------
 
-// The API carries public market data only, so any site may use it (e.g. a static Wickline
+// The API carries public market data only, so any site may use it (e.g. a static Terminal 930
 // on GitHub Pages pointed at this server in its settings).
 const CORS = { 'Access-Control-Allow-Origin': '*' };
 
@@ -1941,5 +1941,5 @@ if (process.argv[1] && pathToFileURL(path.resolve(process.argv[1])).href === imp
     console.log(`Connecting through the proxy ${proxy.url.replace(/\/\/[^@/]*@/, '//')}`);
   }
   const { port } = await startServer({ dataDir: process.env.WICKLINE_DATA_DIR || path.join(os.homedir(), '.wickline') });
-  console.log(`Wickline running at http://${HOST === '0.0.0.0' ? 'localhost' : HOST}:${port}`);
+  console.log(`Terminal 930 running at http://${HOST === '0.0.0.0' ? 'localhost' : HOST}:${port}`);
 }

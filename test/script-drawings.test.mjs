@@ -4,7 +4,7 @@ import { sanitizeResult, coerceParam } from '../public/js/script-sanitize.js';
 import { createDrawingApi } from '../public/js/script-drawings-data.js';
 import { ScriptDrawings } from '../public/js/script-drawings.js';
 import { applyEntryVisibility } from '../public/js/entry-visibility.js';
-import { cleanVersion, compareVersions, tooOld } from '../public/js/script-version.js';
+import { cleanVersion, compareVersions, tooOld, WICKLINE_COMPAT_VERSION } from '../public/js/script-version.js';
 let count = 0;
 const ok = (name, fn) => { fn(); count++; console.log('  ok ' + name); };
 let reply;
@@ -92,6 +92,10 @@ ok('noPlots suppresses new drawings even when their normal budget would overflow
 });
 
 // --- minimum app version -------------------------------------------------------------------------
+// Terminal 930 product releases and Wickline script-API compatibility are independent versions.
+ok('Terminal 930 keeps an explicit Wickline script API compatibility version', () => {
+  assert.equal(WICKLINE_COMPAT_VERSION, '0.1.24');
+});
 ok('versions are plain x.y.z and compare numerically, an unknown app version never blocks', () => {
   assert.equal(cleanVersion(' 0.1.24 '), '0.1.24');
   for (const v of ['0.1', '0.1.24-beta', 'v0.1.24', '1.2.3.4', 124, null, '99999.0.0']) assert.equal(cleanVersion(v), null, String(v));

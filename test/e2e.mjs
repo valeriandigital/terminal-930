@@ -336,7 +336,7 @@ app.whenReady().then(async () => {
     // 6. Update notice: a newer release on GitHub (faked here) shows a notice that can be dismissed.
     await win.loadURL(`http://127.0.0.1:${port}/?e2e&page=${++page}`);
     await run(`(() => { const real = window.fetch; window.fetch = (u, o) => String(u).includes('api.github.com')
-      ? Promise.resolve(new Response(JSON.stringify({ tag_name: 'v99.0.0', html_url: 'https://github.com/keptaduona/wickline/releases/tag/v99.0.0', draft: false, prerelease: false }), { status: 200 }))
+      ? Promise.resolve(new Response(JSON.stringify({ tag_name: 'v99.0.0', html_url: 'https://github.com/valeriandigital/terminal-930/releases/tag/v99.0.0', draft: false, prerelease: false }), { status: 200 }))
       : real(u, o); })()`);
     await wait(7000);
     const upd = await run(`({ hidden: document.querySelector('#update').hidden, text: document.querySelector('#update-link').textContent, href: document.querySelector('#update-link').href })`);
@@ -540,7 +540,7 @@ app.whenReady().then(async () => {
     // 10b. Downloaded history: older crypto bars from Binance's archive, a replay far back from a window
     // of it, asking first when automatic downloads are off, the settings, and only this page may ask.
     const histNoHeader = await run(`fetch('/api/history/status').then((r) => r.status)`);
-    check('history answers only requests from Wickline itself', histNoHeader === 403, String(histNoHeader));
+    check('history answers only requests from Terminal 930 itself', histNoHeader === 403, String(histNoHeader));
     await open('BINANCE:BTCUSDT', '15m');
     const scroll = await run(`(async () => { const v = window.__wickline.views()[0]; const f = v.feed; let n = 0;
       for (let k = 0; k < 6 && f.canLoadMore && v.bars[0].time > Date.now() / 1000 - 40 * 86400; k++) n += await v.loadOlder();

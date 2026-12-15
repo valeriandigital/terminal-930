@@ -1,4 +1,7 @@
-# Wickline
+# Terminal 930
+
+
+> Terminal 930 v1.0.0 is based on Wickline. This inherited translation may lag behind Terminal 930-specific Replay features; see [README.md](README.md) for the current project documentation.
 
 [English](README.md) · [简体中文](README.zh-CN.md) · [繁體中文](README.zh-TW.md) · [日本語](README.ja.md) · [한국어](README.ko.md) · Español · [Português (Brasil)](README.pt-BR.md)
 
@@ -14,7 +17,7 @@ Software de gráficos gratuito y de código abierto (gráficos de velas de accio
 
 **[Descarga la app de escritorio](../../releases/latest)** para Windows, macOS o Linux. Funciona en cuanto la instalas, sin configurar nada.
 
-![Wickline: varios gráficos, indicadores, cualquier temporalidad, scripts de la comunidad, noticias, repetición de barras con trading simulado, cadenas de opciones y mapas de calor](docs/demo.gif)
+![Terminal 930: varios gráficos, indicadores, cualquier temporalidad, scripts de la comunidad, noticias, repetición de barras con trading simulado, cadenas de opciones y mapas de calor](docs/demo.gif)
 
 ## Descarga
 
@@ -22,10 +25,10 @@ Descarga el archivo para tu equipo desde la página de [Releases](../../releases
 
 | Tu equipo | Archivo |
 | --- | --- |
-| **Windows** | `Wickline-for-Windows-Portable-x.y.z.exe` (sin instalación, solo ejecútalo) o el instalador `Wickline-for-Windows-Setup-x.y.z.exe` (se actualiza solo) |
-| **Mac con chip de Apple** (M1, M2, M3, M4 y posteriores) | `Wickline-for-Mac-Apple-Silicon-x.y.z.dmg` |
-| Mac con procesador Intel (Mac más antiguos) | `Wickline-Intel-Mac-x.y.z.dmg` |
-| Linux | `Wickline-Linux-x.y.z.AppImage` (cualquier distribución, se actualiza solo) o `Wickline-Linux-x.y.z.deb` (Debian, Ubuntu) |
+| **Windows** | `Terminal-930-for-Windows-Portable-x.y.z.exe` (sin instalación, solo ejecútalo) o el instalador `Terminal-930-for-Windows-Setup-x.y.z.exe` (se actualiza solo) |
+| **Mac con chip de Apple** (M1, M2, M3, M4 y posteriores) | `Terminal-930-for-Mac-Apple-Silicon-x.y.z.dmg` |
+| Mac con procesador Intel (Mac más antiguos) | `Terminal-930-Intel-Mac-x.y.z.dmg` |
+| Linux | `Terminal-930-Linux-x.y.z.AppImage` (cualquier distribución, se actualiza solo) o `Terminal-930-Linux-x.y.z.deb` (Debian, Ubuntu) |
 
 **Actualizaciones:** el instalador de Windows y el AppImage de Linux descargan las versiones nuevas por sí solos y las instalan al reiniciar. La versión portable, el .deb y la app de Mac muestran un aviso con el enlace de descarga.
 
@@ -35,8 +38,8 @@ Descarga el archivo para tu equipo desde la página de [Releases](../../releases
 
 La app no está firmada digitalmente (los certificados de firma de código son de pago), así que la primera vez aparece un aviso:
 - **Windows**: en el mensaje “Windows protegió su PC”, haz clic en “Más información” → “Ejecutar de todas formas”.
-- **macOS**: arrastra Wickline a la carpeta “Aplicaciones” y ábrelo. Cuando macOS diga que no puede verificar la app, **no pulses “Trasladar a la papelera”** (“Mover a la papelera” en algunas versiones): pulsa “Cancelar” (o “OK”), ve a “Ajustes del Sistema” (“Configuración del Sistema” en el español de Latinoamérica) → “Privacidad y seguridad”, desplázate hacia abajo y haz clic en “Abrir igualmente”.
-- **macOS dice que la app “está dañada”** (versiones anteriores a la 0.1.6): ejecuta `xattr -cr /Applications/Wickline.app` en Terminal.
+- **macOS**: arrastra Terminal 930 a la carpeta “Aplicaciones” y ábrelo. Cuando macOS diga que no puede verificar la app, **no pulses “Trasladar a la papelera”** (“Mover a la papelera” en algunas versiones): pulsa “Cancelar” (o “OK”), ve a “Ajustes del Sistema” (“Configuración del Sistema” en el español de Latinoamérica) → “Privacidad y seguridad”, desplázate hacia abajo y haz clic en “Abrir igualmente”.
+- **macOS dice que la app “está dañada”** (versiones anteriores a la 0.1.6): ejecuta `xattr -cr /Applications/Terminal\ 930.app` en Terminal.
 
 ## Fuentes de datos
 

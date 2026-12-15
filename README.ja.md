@@ -1,4 +1,7 @@
-# Wickline
+# Terminal 930
+
+
+> Terminal 930 v1.0.0 is based on Wickline. This inherited translation may lag behind Terminal 930-specific Replay features; see [README.md](README.md) for the current project documentation.
 
 [English](README.md) · [简体中文](README.zh-CN.md) · [繁體中文](README.zh-TW.md) · 日本語 · [한국어](README.ko.md) · [Español](README.es.md) · [Português (Brasil)](README.pt-BR.md)
 
@@ -14,7 +17,7 @@
 
 **[デスクトップ版をダウンロード](../../releases/latest)**（Windows、macOS、Linux）。インストールしてすぐ使えます。
 
-![Wickline：マルチチャート、インジケーター、自由な時間足、コミュニティスクリプト、ニュース、バーリプレイとペーパートレード、オプションチェーン、ヒートマップ](docs/demo.gif)
+![Terminal 930：マルチチャート、インジケーター、自由な時間足、コミュニティスクリプト、ニュース、バーリプレイとペーパートレード、オプションチェーン、ヒートマップ](docs/demo.gif)
 
 ## ダウンロード
 
@@ -22,10 +25,10 @@
 
 | パソコン | ファイル |
 | --- | --- |
-| **Windows** | `Wickline-for-Windows-Portable-x.y.z.exe`（インストール不要、そのまま実行）、またはインストーラー `Wickline-for-Windows-Setup-x.y.z.exe`（自動で更新） |
-| **Apple シリコン搭載の Mac**（M1、M2、M3、M4 以降） | `Wickline-for-Mac-Apple-Silicon-x.y.z.dmg` |
-| Intel プロセッサ搭載の Mac（古い Mac） | `Wickline-Intel-Mac-x.y.z.dmg` |
-| Linux | `Wickline-Linux-x.y.z.AppImage`（全ディストリビューション、自動で更新）または `Wickline-Linux-x.y.z.deb`（Debian、Ubuntu） |
+| **Windows** | `Terminal-930-for-Windows-Portable-x.y.z.exe`（インストール不要、そのまま実行）、またはインストーラー `Terminal-930-for-Windows-Setup-x.y.z.exe`（自動で更新） |
+| **Apple シリコン搭載の Mac**（M1、M2、M3、M4 以降） | `Terminal-930-for-Mac-Apple-Silicon-x.y.z.dmg` |
+| Intel プロセッサ搭載の Mac（古い Mac） | `Terminal-930-Intel-Mac-x.y.z.dmg` |
+| Linux | `Terminal-930-Linux-x.y.z.AppImage`（全ディストリビューション、自動で更新）または `Terminal-930-Linux-x.y.z.deb`（Debian、Ubuntu） |
 
 **アップデート：** Windows のインストーラー版と Linux の AppImage は、新しいバージョンを自動でダウンロードし、再起動時にインストールします。ポータブル版、.deb、Mac 版は、ダウンロードリンク付きのお知らせを表示します。
 
@@ -35,8 +38,8 @@
 
 有料のコード署名をしていないため、初回だけ警告が表示されます：
 - **Windows**：「Windows によって PC が保護されました」と表示されたら、「詳細情報」→「実行」の順にクリック。
-- **macOS**：Wickline を「アプリケーション」フォルダにドラッグして開きます。アプリを検証できないという警告が出たら、**「ゴミ箱に入れる」は押さずに**「キャンセル」（または「完了」）を押し、「システム設定」→「プライバシーとセキュリティ」を下にスクロールして「このまま開く」をクリック。macOS 14 以前では、アプリを右クリックして「開く」を選んでも開けます。
-- **macOS で「壊れている」と表示される場合**（0.1.6 より前のバージョンを Apple シリコン搭載の Mac で使った場合）：ターミナルで `xattr -cr /Applications/Wickline.app` を実行してください。
+- **macOS**：Terminal 930 を「アプリケーション」フォルダにドラッグして開きます。アプリを検証できないという警告が出たら、**「ゴミ箱に入れる」は押さずに**「キャンセル」（または「完了」）を押し、「システム設定」→「プライバシーとセキュリティ」を下にスクロールして「このまま開く」をクリック。macOS 14 以前では、アプリを右クリックして「開く」を選んでも開けます。
+- **macOS で「壊れている」と表示される場合**（0.1.6 より前のバージョンを Apple シリコン搭載の Mac で使った場合）：ターミナルで `xattr -cr /Applications/Terminal\ 930.app` を実行してください。
 
 ## データの取得元
 

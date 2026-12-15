@@ -1,0 +1,47 @@
+# Changelog
+
+All notable Terminal 930 changes are recorded here.
+
+Terminal 930 uses semantic versioning for its own releases. Wickline upstream versions are tracked separately in [UPSTREAM.md](UPSTREAM.md).
+
+## 1.0.0 — 2026-12-14
+
+First Terminal 930 release.
+
+### Trading and Replay
+
+- Market Replay workflow tuned for historical stock study.
+- Replay trading simulator with long entries, percentage stop/target levels, partial exits and risk-based sizing.
+- Correct stop-loss/take-profit fills when a level is touched inside a candle.
+- Entry/exit markers synchronized across timeframes.
+- Linked multi-chart Replay with one leading clock and independent symbols/timeframes.
+- Screener Replay with historical 5-minute data and optional 1-minute resolution.
+- Replay Heatmap sharing the same market snapshot as Screener without panel dependency.
+- Replay Options using historical option bars, existing IV/Greeks/expected-move calculations and strict no-future-data handling.
+- Replay News limited to news known by the replay clock.
+- One-next-symbol Replay chart prefetch for Screener, Watchlist and Markets using the canonical History cache.
+
+### Chart workflow
+
+- EMA 9/21/50 and 150 EMA workflow.
+- Dollar Volume pane and volume moving average support.
+- ADR, market cap, lot size and dollar-volume HUD.
+- Anchored VWAP interaction improvements.
+- Session-open markers for intraday charts.
+- Right-drag measurement and simplified drawing deletion.
+- Floating Replay/trading controls and loading-state improvements.
+- Hot symbol cache and history loading optimizations.
+
+### Architecture
+
+- Replay consumers remain independent and receive a shared replay context instead of depending on one another.
+- Whole-market Replay data and chart History stay separate by workload.
+- Shared Alpaca authentication/pacing is reused by historical adapters.
+- Custom logic is kept in focused modules with small Wickline integration points for easier upstream updates.
+
+### Project
+
+- Product identity changed to **Terminal 930**.
+- Application version starts at **1.0.0**.
+- Release/update infrastructure points to Terminal 930 GitHub Releases.
+- Added explicit upstream maintenance and architecture documentation.

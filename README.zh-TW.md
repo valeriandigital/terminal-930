@@ -1,4 +1,7 @@
-# Wickline
+# Terminal 930
+
+
+> Terminal 930 v1.0.0 is based on Wickline. This inherited translation may lag behind Terminal 930-specific Replay features; see [README.md](README.md) for the current project documentation.
 
 [English](README.md) · [简体中文](README.zh-CN.md) · 繁體中文 · [日本語](README.ja.md) · [한국어](README.ko.md) · [Español](README.es.md) · [Português (Brasil)](README.pt-BR.md)
 
@@ -14,7 +17,7 @@
 
 **[下載桌面版](../../releases/latest)**（Windows、macOS、Linux）。下載即可使用，不需任何設定。
 
-![Wickline：多圖表版面、指標、任意週期、社群腳本、新聞、K線回放與模擬交易、選擇權鏈、熱力圖](docs/demo.gif)
+![Terminal 930：多圖表版面、指標、任意週期、社群腳本、新聞、K線回放與模擬交易、選擇權鏈、熱力圖](docs/demo.gif)
 
 ## 下載
 
@@ -22,10 +25,10 @@
 
 | 你的電腦 | 檔案 |
 | --- | --- |
-| **Windows** | `Wickline-for-Windows-Portable-x.y.z.exe`（免安裝，直接執行），或安裝版 `Wickline-for-Windows-Setup-x.y.z.exe`（會加到「開始」功能表，會自動更新） |
-| **搭載 Apple 晶片的 Mac**（M1、M2、M3、M4 及更新機型） | `Wickline-for-Mac-Apple-Silicon-x.y.z.dmg` |
-| 搭載 Intel 處理器的 Mac（較舊的 Mac） | `Wickline-Intel-Mac-x.y.z.dmg` |
-| Linux | `Wickline-Linux-x.y.z.AppImage`（任何發行版，會自動更新）或 `Wickline-Linux-x.y.z.deb`（Debian、Ubuntu） |
+| **Windows** | `Terminal-930-for-Windows-Portable-x.y.z.exe`（免安裝，直接執行），或安裝版 `Terminal-930-for-Windows-Setup-x.y.z.exe`（會加到「開始」功能表，會自動更新） |
+| **搭載 Apple 晶片的 Mac**（M1、M2、M3、M4 及更新機型） | `Terminal-930-for-Mac-Apple-Silicon-x.y.z.dmg` |
+| 搭載 Intel 處理器的 Mac（較舊的 Mac） | `Terminal-930-Intel-Mac-x.y.z.dmg` |
+| Linux | `Terminal-930-Linux-x.y.z.AppImage`（任何發行版，會自動更新）或 `Terminal-930-Linux-x.y.z.deb`（Debian、Ubuntu） |
 
 **更新：**Windows 安裝版與 Linux AppImage 會自動下載新版本，並在重新啟動時安裝。免安裝版、.deb 與 Mac 版會顯示附下載連結的通知。
 
@@ -35,8 +38,8 @@
 
 本軟體沒有程式碼簽署（簽署憑證需要付費），所以第一次開啟時系統會顯示警告：
 - **Windows**：在「Windows 已保護您的電腦」視窗中按「其他資訊」→「仍要執行」。
-- **macOS**：將 Wickline 拖到「應用程式」檔案夾後打開。出現無法驗證此 App 的提示時，**不要按「丟到垃圾桶」**，請按「取消」（或「完成」），然後打開「系統設定 → 隱私權與安全性」，向下捲動，按「強制打開」。macOS 14 及更早版本也可以在 App 上按右鍵，選擇「打開」。
-- **macOS 顯示 App「已損毀」**（0.1.6 之前的版本在 Apple 晶片的 Mac 上會出現）：在「終端機」中執行 `xattr -cr /Applications/Wickline.app`。
+- **macOS**：將 Terminal 930 拖到「應用程式」檔案夾後打開。出現無法驗證此 App 的提示時，**不要按「丟到垃圾桶」**，請按「取消」（或「完成」），然後打開「系統設定 → 隱私權與安全性」，向下捲動，按「強制打開」。macOS 14 及更早版本也可以在 App 上按右鍵，選擇「打開」。
+- **macOS 顯示 App「已損毀」**（0.1.6 之前的版本在 Apple 晶片的 Mac 上會出現）：在「終端機」中執行 `xattr -cr /Applications/Terminal\ 930.app`。
 
 ## 資料來源
 

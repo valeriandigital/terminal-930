@@ -1,4 +1,7 @@
-# Wickline
+# Terminal 930
+
+
+> Terminal 930 v1.0.0 is based on Wickline. This inherited translation may lag behind Terminal 930-specific Replay features; see [README.md](README.md) for the current project documentation.
 
 [English](README.md) · [简体中文](README.zh-CN.md) · [繁體中文](README.zh-TW.md) · [日本語](README.ja.md) · 한국어 · [Español](README.es.md) · [Português (Brasil)](README.pt-BR.md)
 
@@ -14,7 +17,7 @@
 
 **[데스크톱 앱 다운로드](../../releases/latest)** (Windows, macOS, Linux). 설치하면 바로 쓸 수 있습니다.
 
-![Wickline: 멀티 차트, 지표, 자유로운 주기, 커뮤니티 스크립트, 뉴스, 바 리플레이와 모의투자, 옵션 체인, 히트맵](docs/demo.gif)
+![Terminal 930: 멀티 차트, 지표, 자유로운 주기, 커뮤니티 스크립트, 뉴스, 바 리플레이와 모의투자, 옵션 체인, 히트맵](docs/demo.gif)
 
 ## 다운로드
 
@@ -22,10 +25,10 @@
 
 | 컴퓨터 | 파일 |
 | --- | --- |
-| **Windows** | `Wickline-for-Windows-Portable-x.y.z.exe` (설치 없이 바로 실행) 또는 설치 파일 `Wickline-for-Windows-Setup-x.y.z.exe` (자동 업데이트) |
-| **Apple 실리콘 Mac** (M1, M2, M3, M4 이후) | `Wickline-for-Mac-Apple-Silicon-x.y.z.dmg` |
-| Intel 프로세서 Mac (구형 Mac) | `Wickline-Intel-Mac-x.y.z.dmg` |
-| Linux | `Wickline-Linux-x.y.z.AppImage` (모든 배포판, 자동 업데이트) 또는 `Wickline-Linux-x.y.z.deb` (Debian, Ubuntu) |
+| **Windows** | `Terminal-930-for-Windows-Portable-x.y.z.exe` (설치 없이 바로 실행) 또는 설치 파일 `Terminal-930-for-Windows-Setup-x.y.z.exe` (자동 업데이트) |
+| **Apple 실리콘 Mac** (M1, M2, M3, M4 이후) | `Terminal-930-for-Mac-Apple-Silicon-x.y.z.dmg` |
+| Intel 프로세서 Mac (구형 Mac) | `Terminal-930-Intel-Mac-x.y.z.dmg` |
+| Linux | `Terminal-930-Linux-x.y.z.AppImage` (모든 배포판, 자동 업데이트) 또는 `Terminal-930-Linux-x.y.z.deb` (Debian, Ubuntu) |
 
 **업데이트:** Windows 설치 버전과 Linux AppImage는 새 버전을 알아서 내려받고 다시 시작할 때 설치합니다. 포터블 버전, .deb, Mac 앱은 다운로드 링크가 있는 알림을 표시합니다.
 
@@ -35,8 +38,8 @@
 
 유료 코드 서명을 하지 않았기 때문에 처음 한 번만 경고가 나타납니다:
 - **Windows**: "Windows의 PC 보호" 창이 나타나면 "추가 정보" → "실행"을 클릭하세요.
-- **macOS**: Wickline을 "응용 프로그램" 폴더로 드래그한 다음 엽니다. 확인할 수 없다는 경고가 나타나면 **"휴지통으로 이동"은 누르지 말고** "취소"(또는 "완료")를 누른 다음, "시스템 설정 → 개인정보 보호 및 보안"에서 아래로 스크롤해 "그래도 열기"를 클릭하세요. macOS 14 이하에서는 앱을 Control-클릭(오른쪽 클릭)한 다음 "열기"를 선택해도 됩니다.
-- **macOS에서 "손상되었기 때문에 열 수 없습니다"라고 나오는 경우** (Apple 실리콘 Mac, 0.1.6 이전 버전): 터미널에서 `xattr -cr /Applications/Wickline.app`을 실행하세요.
+- **macOS**: Terminal 930을 "응용 프로그램" 폴더로 드래그한 다음 엽니다. 확인할 수 없다는 경고가 나타나면 **"휴지통으로 이동"은 누르지 말고** "취소"(또는 "완료")를 누른 다음, "시스템 설정 → 개인정보 보호 및 보안"에서 아래로 스크롤해 "그래도 열기"를 클릭하세요. macOS 14 이하에서는 앱을 Control-클릭(오른쪽 클릭)한 다음 "열기"를 선택해도 됩니다.
+- **macOS에서 "손상되었기 때문에 열 수 없습니다"라고 나오는 경우** (Apple 실리콘 Mac, 0.1.6 이전 버전): 터미널에서 `xattr -cr /Applications/Terminal\ 930.app`을 실행하세요.
 
 ## 데이터 출처
 

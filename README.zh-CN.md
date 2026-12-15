@@ -1,4 +1,7 @@
-# Wickline
+# Terminal 930
+
+
+> Terminal 930 v1.0.0 is based on Wickline. This inherited translation may lag behind Terminal 930-specific Replay features; see [README.md](README.md) for the current project documentation.
 
 [English](README.md) · 简体中文 · [繁體中文](README.zh-TW.md) · [日本語](README.ja.md) · [한국어](README.ko.md) · [Español](README.es.md) · [Português (Brasil)](README.pt-BR.md)
 
@@ -17,7 +20,7 @@
 
 **[下载桌面版](../../releases/latest)**（Windows、macOS、Linux）。下载即用，无需任何设置。
 
-![Wickline：多图布局、指标、任意周期、社区脚本、新闻、K 线回放与模拟交易、期权链、热力图](docs/demo.gif)
+![Terminal 930：多图布局、指标、任意周期、社区脚本、新闻、K 线回放与模拟交易、期权链、热力图](docs/demo.gif)
 
 ## 下载
 
@@ -25,10 +28,10 @@
 
 | 你的电脑 | 文件 |
 | --- | --- |
-| **Windows** | `Wickline-for-Windows-Portable-x.y.z.exe`（免安装，直接运行），或安装版 `Wickline-for-Windows-Setup-x.y.z.exe`（会自动更新） |
-| **搭载 Apple 芯片的 Mac**（M1、M2、M3、M4 及更新） | `Wickline-for-Mac-Apple-Silicon-x.y.z.dmg` |
-| 搭载 Intel 处理器的 Mac（较旧的 Mac） | `Wickline-Intel-Mac-x.y.z.dmg` |
-| Linux | `Wickline-Linux-x.y.z.AppImage`（任何发行版，会自动更新）或 `Wickline-Linux-x.y.z.deb`（Debian、Ubuntu） |
+| **Windows** | `Terminal-930-for-Windows-Portable-x.y.z.exe`（免安装，直接运行），或安装版 `Terminal-930-for-Windows-Setup-x.y.z.exe`（会自动更新） |
+| **搭载 Apple 芯片的 Mac**（M1、M2、M3、M4 及更新） | `Terminal-930-for-Mac-Apple-Silicon-x.y.z.dmg` |
+| 搭载 Intel 处理器的 Mac（较旧的 Mac） | `Terminal-930-Intel-Mac-x.y.z.dmg` |
+| Linux | `Terminal-930-Linux-x.y.z.AppImage`（任何发行版，会自动更新）或 `Terminal-930-Linux-x.y.z.deb`（Debian、Ubuntu） |
 
 **更新：**Windows 安装版和 Linux AppImage 会自动下载新版本，并在重启时安装。免安装版、.deb 和 Mac 版会显示带下载链接的提示。
 
@@ -38,8 +41,8 @@
 
 软件没有付费的代码签名，所以第一次打开时系统会提示一次：
 - **Windows**：在“Windows 已保护你的电脑”窗口中点“更多信息 → 仍要运行”。
-- **macOS**：把 Wickline 拖到“应用程序”文件夹后打开。提示无法验证该应用时，**不要点“移到废纸篓”**，点“取消”（或“完成”），然后打开“系统设置 → 隐私与安全性”，向下滚动，点“仍要打开”。
-- **macOS 提示应用“已损坏”**（0.1.6 之前的版本在 Apple 芯片的 Mac 上会出现）：在“终端”中运行 `xattr -cr /Applications/Wickline.app`。
+- **macOS**：把 Terminal 930 拖到“应用程序”文件夹后打开。提示无法验证该应用时，**不要点“移到废纸篓”**，点“取消”（或“完成”），然后打开“系统设置 → 隐私与安全性”，向下滚动，点“仍要打开”。
+- **macOS 提示应用“已损坏”**（0.1.6 之前的版本在 Apple 芯片的 Mac 上会出现）：在“终端”中运行 `xattr -cr /Applications/Terminal\ 930.app`。
 
 ## 数据来源
 

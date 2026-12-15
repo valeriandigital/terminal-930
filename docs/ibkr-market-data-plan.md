@@ -1,14 +1,16 @@
 # IBKR market data integration plan
 
+> Terminal 930 is based on the Wickline core. This plan describes a Terminal 930 adapter and does not propose replacing the upstream historical architecture.
+
 Status: **planned, not implemented**  
 Decision date: **2026-12-12**  
-Scope: Wickline custom fork, US stocks and ETFs, live/intraday market data.
+Scope: Terminal 930, US stocks and ETFs, live/intraday market data.
 
-This document fixes the architectural decision for adding Interactive Brokers market data without replacing Wickline's existing deep-history and Market Replay pipeline.
+This document fixes the architectural decision for adding Interactive Brokers market data without replacing Terminal 930's existing deep-history and Market Replay pipeline.
 
 ## Goal
 
-Add a replaceable live/recent-data provider layer so Wickline can use Interactive Brokers for accurate current US equity bars while preserving the existing Alpaca/Yahoo history system and Market Replay.
+Add a replaceable live/recent-data provider layer so Terminal 930 can use Interactive Brokers for accurate current US equity bars while preserving the existing Alpaca/Yahoo history system and Market Replay.
 
 The integration must:
 
@@ -21,7 +23,7 @@ The integration must:
 
 ## Final decision
 
-Do **not** replace all Wickline data with IBKR.
+Do **not** replace all Terminal 930 data with IBKR.
 
 Use a hybrid timeline:
 
@@ -57,7 +59,7 @@ Therefore the live provider must own a complete recent block, not only the curre
 
 IBKR can return historical bars, but it explicitly says it is not a specialized historical-data provider and that historical data can be filtered, adjusted and changed over time.
 
-Wickline already has a better deep-history path for our use case:
+Terminal 930 already has a better deep-history path for our use case:
 
 - Alpaca 1-minute US stock/ETF history since 2016;
 - SIP feed for historical bars;
@@ -75,7 +77,7 @@ If a bar is IBKR today and becomes Alpaca six days later, its high/low/volume ma
 
 Five sessions are only the initial backfill. Once a timestamp is inside the authoritative IBKR segment, it stays there unless the user explicitly rebuilds/deletes that history or a corporate action requires a rebuild.
 
-## Current Wickline behavior that must be preserved
+## Current Terminal 930 behavior that must be preserved
 
 As of 2026-12-12:
 
@@ -135,7 +137,7 @@ Exact filenames are not mandatory. The separation is.
 
 Do **not** turn an existing stock into a new logical symbol such as `IBKR:AAPL` just because its live provider changed.
 
-Keep the existing canonical Wickline symbol identity so:
+Keep the existing canonical Terminal 930 symbol identity so:
 
 - drawings stay attached to the same symbol;
 - watchlists do not duplicate;
@@ -168,7 +170,7 @@ For the first implementation, use **1-minute TRADES bars as the canonical IBKR s
 Reason:
 
 - 1m is required directly for entry work;
-- 5m/15m/30m/1h/2h/4h can be derived with Wickline's existing grouping/session logic;
+- 5m/15m/30m/1h/2h/4h can be derived with Terminal 930's existing grouping/session logic;
 - switching timeframes does not require opening a separate IBKR subscription per timeframe;
 - all intraday timeframes derive from the same underlying IBKR bars;
 - the same stored 1m series can be used by Market Replay.
@@ -186,7 +188,7 @@ For the initial implementation, prefer TWS API historical bars with:
 - `formatDate = 2` (epoch time);
 - `keepUpToDate = true` for the live subscription;
 - `exchange = SMART` with proper contract disambiguation/primary exchange;
-- `useRTH` selected from Wickline's session mode.
+- `useRTH` selected from Terminal 930's session mode.
 
 IBKR documents that `keepUpToDate=true` first returns historical bars and then updates the unfinished bar approximately every 4-6 seconds.
 
@@ -198,7 +200,7 @@ If later we need faster-than-bar updates, tick-by-tick or 5-second bars can be a
 
 Never cut the provider boundary by UTC midnight or the user's local timezone.
 
-Use the instrument/exchange session in New York time and existing Wickline session logic.
+Use the instrument/exchange session in New York time and existing Terminal 930 session logic.
 
 For v1:
 
@@ -214,7 +216,7 @@ DST must be handled through timezone-aware/exchange-time logic, never fixed UTC 
 
 For an eligible symbol with IBKR selected and no existing IBKR handoff:
 
-1. Load the chart's deep/old history through the current Wickline path.
+1. Load the chart's deep/old history through the current Terminal 930 path.
 2. Ask IBKR for enough recent 1m history to obtain the target number of complete trading sessions (initial default: 5).
 3. Normalize timestamps/session membership.
 4. Choose the start of the oldest accepted IBKR session as the handoff.
@@ -307,7 +309,7 @@ Replay never needs a live TWS connection for bars that have already been persist
 
 ## Other instruments
 
-Do not make IBKR a global replacement for all Wickline data in v1.
+Do not make IBKR a global replacement for all Terminal 930 data in v1.
 
 Initial IBKR live scope:
 
@@ -322,7 +324,7 @@ Keep existing providers for:
 - funds;
 - futures;
 - crypto;
-- other current Wickline instruments.
+- other current Terminal 930 instruments.
 
 The provider interface should remain capability-based so IBKR or another adapter can support more instrument classes later without changing the architecture.
 
@@ -402,7 +404,7 @@ Current official IBKR information as of 2026-12-12:
 
 Prices and entitlement rules can change. Re-check them immediately before implementation/subscription.
 
-Use a read-only API connection for Wickline. Order placement is out of scope.
+Use a read-only API connection for Terminal 930. Order placement is out of scope.
 
 ## Important correction from the planning discussion
 
@@ -478,9 +480,9 @@ During initial rollout, compare several sessions side-by-side with the same symb
 
 ## Non-goals for v1
 
-- order placement through Wickline;
+- order placement through Terminal 930;
 - Level 2/order book;
-- replacing the entire Wickline historical stack;
+- replacing the entire Terminal 930 historical stack;
 - replacing Alpaca history;
 - making IBKR the provider for every asset class;
 - tick-by-tick chart construction;
@@ -505,4 +507,4 @@ Alpaca:
 
 ## One-sentence implementation rule
 
-**Keep Wickline's existing Alpaca/local history and Replay; add IBKR as a replaceable recent/live US-equity provider with a per-symbol, session-aligned, non-rolling handoff, persist finalized IBKR 1m bars, and never silently replace those bars with Yahoo/Alpaca later.**
+**Keep Terminal 930's existing Alpaca/local history and Replay; add IBKR as a replaceable recent/live US-equity provider with a per-symbol, session-aligned, non-rolling handoff, persist finalized IBKR 1m bars, and never silently replace those bars with Yahoo/Alpaca later.**
