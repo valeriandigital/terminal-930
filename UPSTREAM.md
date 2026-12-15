@@ -1,57 +1,72 @@
-# Updating the Wickline core
+# Maintaining Terminal 930
 
 Terminal 930 is maintained as a fork of [keptaduona/wickline](https://github.com/keptaduona/wickline).
 
-The rule is simple: keep upstream code recognizable and keep Terminal 930-specific behavior in focused modules or small integration points. Do not rename or refactor upstream internals only for branding.
+Keep upstream code recognizable and keep Terminal 930-specific behavior in focused modules or small integration points. Do not rename or refactor Wickline internals only for branding.
 
-## Current compatibility point
+## Upstream baseline
 
-- Wickline version: `0.1.24`
-- Upstream reference used for Terminal 930 v1.0.0: `1e5c948e1421aa1a403988a92a49c928dd064345`
+- Wickline compatibility version: `0.1.24`
+- Recorded upstream commit: `1e5c948e1421aa1a403988a92a49c928dd064345`
 - Terminal 930 repository: `valeriandigital/terminal-930`
 
-The script API compatibility version is tracked separately in `public/js/script-version.js`. Raise it only after the matching Wickline scripting changes have actually been integrated and tested.
+The current Terminal 930 history records that upstream commit as a parent. New upstream work can therefore be reviewed from that point forward instead of repeatedly revisiting older fork divergence.
 
-## Git setup
+The script API compatibility version is tracked separately in `public/js/script-version.js`. Change it only when the matching Wickline scripting API changes are actually integrated and tested.
 
-Add the upstream repository once:
+## Updating from Wickline
+
+Add the upstream remote once:
 
 ```bash
 git remote add upstream https://github.com/keptaduona/wickline.git
 git fetch upstream
 ```
 
-Check new upstream work:
+For each update:
 
 ```bash
 git fetch upstream
 git log --oneline main..upstream/main
+git switch -c maintenance/upstream-update
+git merge --no-ff upstream/main
 ```
 
-## Update procedure
+Resolve conflicts by preserving upstream behavior first, then re-applying the smallest Terminal 930 integration. Run:
 
-1. Start from a clean Terminal 930 `main`.
-2. Create one temporary update branch.
-3. Fetch and review `upstream/main`.
-4. Merge upstream on that branch.
-5. Resolve conflicts by preserving upstream behavior first, then re-applying the smallest Terminal 930 integration.
-6. Run `npm test` and `npm run desktop`.
-7. Manually check Live charts, Market Replay, Screener Replay, Replay trading and multi-chart synchronization.
-8. Merge the tested update branch into `main` and delete the temporary branch.
+```bash
+npm test
+npm run desktop
+```
 
-## Integration rules
+Manually check Live charts, Market Replay, Screener Replay, Replay trading and multi-chart synchronization. Merge the tested branch into `main`, then delete the temporary branch.
 
-Prefer, in order:
+Do not use GitHub's **Sync fork** button for routine updates: review and test upstream changes on a temporary branch first.
 
-1. existing Wickline functions;
-2. existing data owners and caches;
-3. existing provider authentication and pacing;
-4. a small independent adapter only when the workload is genuinely different.
+## Releasing a new Terminal 930 version
 
-Avoid broad upstream rewrites, duplicate provider requesters, unnecessary global caches, or UI panels depending on another panel being open.
+Update `CHANGELOG.md` first, then from a clean `main` run one of:
+
+```bash
+npm version patch
+npm version minor
+npm version major
+```
+
+`npm version` updates `package.json` and `package-lock.json`, creates the version commit and creates the matching `vX.Y.Z` tag.
+
+Push the commit and tag:
+
+```bash
+git push origin main --follow-tags
+```
+
+The release workflow verifies that the tag matches `package.json`, runs the test suite, builds Windows/macOS/Linux packages, adds checksums and publishes the GitHub Release only after all build jobs pass.
+
+Ordinary pushes to `main` run tests and compile the desktop packages for verification but do not publish a release or keep build artifacts.
 
 ## Compatibility identifiers
 
-Some internal names still contain `wickline` or `WICKLINE_*` on purpose. Examples include storage namespaces, server detection markers, test/developer variables and migration paths.
+Some internal names still contain `wickline` or `WICKLINE_*` on purpose, including storage namespaces, server markers, migration paths and developer/test variables.
 
 Do not rename these mechanically. User-facing branding is Terminal 930; internal compatibility names stay unchanged unless there is a concrete technical reason to migrate them.

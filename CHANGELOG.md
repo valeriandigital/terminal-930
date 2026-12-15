@@ -23,10 +23,7 @@ First Terminal 930 release.
 
 ### Chart workflow
 
-- EMA 9/21/50 and 150 EMA workflow.
-- Dollar Volume pane and volume moving average support.
 - ADR, market cap, lot size and dollar-volume HUD.
-- Anchored VWAP interaction improvements.
 - Session-open markers for intraday charts.
 - Right-drag measurement and simplified drawing deletion.
 - Floating Replay/trading controls and loading-state improvements.

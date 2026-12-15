@@ -11,8 +11,7 @@ It is based on [Wickline](https://github.com/keptaduona/wickline), with Terminal
 - Replay trading simulator with long entries, percentage stop/target levels, partial exits and risk-based sizing.
 - Linked multi-chart Replay with independent symbols and timeframes.
 - Replay Heatmap, historical Options and News context.
-- ADR, market cap, lot size and Dollar Volume workflow.
-- EMA 9/21/50 + 150 EMA, volume moving averages and Anchored VWAP improvements.
+- Trading-focused HUD with ADR, market cap, lot size and Dollar Volume.
 - Fast chart navigation, history caching and next-symbol prefetch.
 
 Terminal 930 also retains Wickline's charting, drawing tools, alerts, JavaScript indicators/strategies, watchlists, options, news, heatmaps and multi-market data support.

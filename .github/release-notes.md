@@ -2,7 +2,7 @@
 
 Terminal 930 desktop release for historical market study, screening and trading practice.
 
-Highlights: Market Replay, Screener Replay, Replay Heatmap, historical Options/News context, replay trading simulator, linked multi-chart replay, Anchored VWAP workflow and sequential chart prefetch.
+Highlights: Market Replay, Screener Replay, Replay Heatmap, historical Options/News context, replay trading simulator, linked multi-chart replay and sequential chart prefetch.
 
 Basic charting and public-data features work without a Terminal 930 account. Historical Screener/Options/News features can require an Alpaca API key and downloaded-history setup.
 
