@@ -139,12 +139,15 @@ test('server: older Alpaca bars keep 4:00-20:00 as before, 24/5 adds the night (
 
 test('live: overnight trades build candles only with 24/5 (else the price line)', () => {
   const feedSource = readFileSync(new URL('../public/js/datafeed.js', import.meta.url), 'utf8');
-  const src = feedSource.slice(feedSource.indexOf('class YahooFeed'), feedSource.indexOf('export function createFeed'));
+  const src = feedSource.slice(feedSource.indexOf('class YahooFeed'), feedSource.indexOf('export async function prefetchYahooChart'));
   let receive;
   const yahooLive = { subscribe: (ticker, cb) => { receive = cb; return () => {}; } };
   const Yahoo = new Function('yahooLive', 'setTimeout', 'clearTimeout', 'REGULAR_SESSION', 'PRE_MARKET', 'AFTER_HOURS', `${src}; return YahooFeed;`)(yahooLive, () => 1, () => {}, 1, 0, 2);
   for (const night of [false, true]) {
-    const feed = Object.assign(Object.create(Yahoo.prototype), { ticker: 'AAPL', tf: tfById('5m'), tzOffset: off, server: true, dayVolume: null, ext: true, night });
+    const feed = Object.assign(Object.create(Yahoo.prototype), {
+      ticker: 'AAPL', tf: tfById('5m'), tzOffset: off, server: true, dayVolume: null, ext: true, night,
+      historyController: new AbortController(),
+    });
     let tick = null, line = null;
     feed.subscribe({ bars: () => {}, status: () => {}, tick: (x) => { tick = x; }, extended: (x) => { line = x; } });
     receive({ t: T('2026-12-01T06:30:00Z') * 1000, p: 344.5, v: 100, m: 4 }); // Yahoo: overnight

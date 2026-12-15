@@ -74,7 +74,7 @@ await test('screener replay validates mode, date, clock and resolution before to
   assert.equal(bad.status, 400);
   assert.equal((await bad.json()).error, 'bad replay mode');
 
-  for (const date of ['', '2026-99-99']) {
+  for (const date of ['', '2026-99-99', '2026-02-31']) {
     bad = await get(`/api/screener/replay?mode=eod&date=${date}`);
     assert.equal(bad.status, 400, date);
     assert.equal((await bad.json()).error, 'bad replay date');

@@ -30,6 +30,46 @@ export const LANGUAGES = [
   { id: 'fr', name: 'Français', locale: 'fr-FR' },
 ];
 const DICTS = { en, 'zh-CN': zhCN, 'zh-TW': zhTW, ja, ko, es, 'pt-BR': ptBR, it, de, fr };
+
+// These strings are owned by Terminal 930 rather than the inherited Wickline UI. Keep their
+// English source authoritative until a Terminal 930 translation is deliberately maintained.
+// This also prevents stale inherited translations from showing the Wickline brand or old
+// placeholders/links in Terminal 930-specific trading UI.
+const TERMINAL_930_ENGLISH_KEYS = new Set([
+  'app.titleReplay',
+  'app.mode.server',
+  'app.set.updates',
+  'app.set.modeServer',
+  'app.set.modeStatic',
+  'app.set.advanced',
+  'app.proxy.webServer',
+  'app.ind.official',
+  'app.ed.publishTip',
+  'app.pub.intro',
+  'alert.formNote',
+  'upd.available',
+  'upd.downloading',
+  'upd.ready',
+  'desk.startFail.title',
+  'desk.startFail.msg',
+  'trade.currencyNote',
+  'comm.officialTitle',
+  'comm.badgeTitle',
+  'cryptocap.err.server',
+  'ind.dollarvolume.name',
+  'ind.dollarvolume.desc',
+  'ind.p.maType',
+  'paper.err.reduceOnly',
+  'trade.line.sl',
+  'trade.line.tp',
+  'trade.line.partialTp',
+]);
+export const terminal930EnglishKey = (key) => (
+  TERMINAL_930_ENGLISH_KEYS.has(key)
+  || key.startsWith('custom.trading.')
+  || key.startsWith('trade.quick.')
+  || key.startsWith('trade.toast.')
+);
 const KEY = 'wickline.lang';
 
 /**
@@ -97,7 +137,7 @@ export function setLang(id) {
  * when the result goes into innerHTML.
  */
 export function t(key, vars) {
-  let s = dict[key] ?? en[key];
+  let s = terminal930EnglishKey(key) ? en[key] : (dict[key] ?? en[key]);
   if (s == null) return key;
   if (typeof s === 'object') {
     const n = typeof vars?.n === 'number' ? vars.n : Number(String(vars?.n ?? '').replace(/[^\d.-]/g, ''));

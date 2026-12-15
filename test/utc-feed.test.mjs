@@ -94,10 +94,13 @@ test('the chart meta carries the exchange zone, and null when there is none', ()
 test('Yahoo live trades preserve provider UTC and leave exchange-axis time unchanged', () => {
   let receive;
   const yahooLive = { subscribe: (ticker, callback) => { receive = callback; return () => {}; } };
-  const src = feedSource.slice(feedSource.indexOf('class YahooFeed'), feedSource.indexOf('export function createFeed'));
+  const src = feedSource.slice(feedSource.indexOf('class YahooFeed'), feedSource.indexOf('export async function prefetchYahooChart'));
   const Yahoo = new Function('yahooLive', 'setTimeout', 'clearTimeout', 'REGULAR_SESSION', 'PRE_MARKET', 'AFTER_HOURS', `${src}; return YahooFeed;`)(yahooLive, () => 1, () => {}, 1, 2, 3);
   const feed = Object.create(Yahoo.prototype);
-  Object.assign(feed, { ticker: 'TEST', tf: tfById('5m'), tzOffset: -18000, server: true, dayVolume: null });
+  Object.assign(feed, {
+    ticker: 'TEST', tf: tfById('5m'), tzOffset: -18000, server: true, dayVolume: null,
+    historyController: new AbortController(),
+  });
   let tick;
   feed.subscribe({ bars: () => {}, status: () => {}, tick: t => { tick = t; } });
   const stamp = sec('2026-11-02T14:30:00Z');

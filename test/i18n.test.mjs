@@ -12,7 +12,7 @@ import ptBR from '../public/js/lang/pt-BR.js';
 import it from '../public/js/lang/it.js';
 import de from '../public/js/lang/de.js';
 import fr from '../public/js/lang/fr.js';
-import { t, lang, langFromLocale, LANGUAGES } from '../public/js/i18n.js';
+import { t, lang, langFromLocale, LANGUAGES, terminal930EnglishKey } from '../public/js/i18n.js';
 
 const root = new URL('../public/', import.meta.url);
 const DICTS = { en, 'zh-CN': zhCN, 'zh-TW': zhTW, ja, ko, es, 'pt-BR': ptBR, it, de, fr };
@@ -23,6 +23,7 @@ const ok = (name, fn) => { fn(); n++; console.log(`  ok ${name}`); };
 const forms = (v) => (typeof v === 'string' ? [v] : Object.values(v));
 const holes = (v) => new Set(forms(v).flatMap((s) => [...s.matchAll(/\{(\w+)\}/g)].map((m) => m[1])));
 const same = (a, b) => a.size === b.size && [...a].every((x) => b.has(x));
+
 
 ok('LANGUAGES matches the dictionaries', () => {
   assert.deepEqual(LANGUAGES.map((l) => l.id).sort(), Object.keys(DICTS).sort());
@@ -38,14 +39,15 @@ ok('English has text for every key, and plurals have an "other" form', () => {
 
 for (const id of Object.keys(DICTS).filter((x) => x !== 'en')) {
   const d = DICTS[id];
-  ok(`${id} has exactly the English keys`, () => {
-    const missing = Object.keys(en).filter((k) => !(k in d));
+  ok(`${id} has every required key (Terminal 930 additions may fall back to English)`, () => {
+    const missing = Object.keys(en).filter((k) => !(k in d) && !terminal930EnglishKey(k));
     const extra = Object.keys(d).filter((k) => !(k in en));
-    assert.deepEqual(missing, [], `${id} is missing ${missing.length} keys: ${missing.slice(0, 20).join(', ')}`);
+    assert.deepEqual(missing, [], `${id} is missing ${missing.length} required keys: ${missing.slice(0, 20).join(', ')}`);
     assert.deepEqual(extra, [], `${id} has keys English doesn't: ${extra.slice(0, 20).join(', ')}`);
   });
   ok(`${id} keeps every {placeholder}, and has no empty text`, () => {
     for (const [k, v] of Object.entries(d)) {
+      if (terminal930EnglishKey(k)) continue;
       assert.ok(typeof v === 'string' ? v.length : typeof v?.other === 'string' && v.other.length, `${id} ${k} is empty`);
       assert.ok(same(holes(v), holes(en[k])), `${id} ${k}: placeholders {${[...holes(v)]}} vs English {${[...holes(en[k])]}}`);
     }
@@ -56,7 +58,7 @@ for (const id of Object.keys(DICTS).filter((x) => x !== 'en')) {
     // Indicator names ("Relative Strength Index") are proper names that German keeps in English.
     const words = ['es', 'pt-BR', 'it', 'de', 'fr'].includes(id) ? 3 : 2;
     const phrase = new RegExp(`[a-z]{3,}(?: [a-z]{3,}){${words - 1}}`, 'i');
-    const left = Object.keys(d).filter((k) => !/^ind\.\w+\.name$/.test(k) && typeof d[k] === 'string' && d[k] === en[k]
+    const left = Object.keys(d).filter((k) => !terminal930EnglishKey(k) && !/^ind\.\w+\.name$/.test(k) && typeof d[k] === 'string' && d[k] === en[k]
       && phrase.test(d[k].replace(/<[^>]+>|\{\w+\}|https?:\S+/g, '')) && !CJK.test(d[k]));
     assert.deepEqual(left, [], `${id}: ${left.slice(0, 20).join(', ')}`);
   });

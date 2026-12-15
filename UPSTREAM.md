@@ -1,92 +1,57 @@
 # Updating the Wickline core
 
-Terminal 930 is intentionally maintained as a fork of [keptaduona/wickline](https://github.com/keptaduona/wickline).
+Terminal 930 is maintained as a fork of [keptaduona/wickline](https://github.com/keptaduona/wickline).
 
-The goal is to keep the original Wickline core recognizable and put Terminal 930-specific behavior in focused modules and small integration points. Do not refactor upstream code only to make it look like custom code.
+The rule is simple: keep upstream code recognizable and keep Terminal 930-specific behavior in focused modules or small integration points. Do not rename or refactor upstream internals only for branding.
 
-## v1.0.0 compatibility point
+## Current compatibility point
 
-- Upstream project: `keptaduona/wickline`
 - Wickline version: `0.1.24`
-- Upstream `main` observed during v1.0.0 release preparation: `1e5c948e1421aa1a403988a92a49c928dd064345`
+- Upstream reference used for Terminal 930 v1.0.0: `1e5c948e1421aa1a403988a92a49c928dd064345`
 - Terminal 930 repository: `valeriandigital/terminal-930`
 
-This commit is a compatibility reference, not a permanent pin. Wickline may move ahead after the Terminal 930 release.
+The script API compatibility version is tracked separately in `public/js/script-version.js`. Raise it only after the matching Wickline scripting changes have actually been integrated and tested.
 
-Community-script compatibility is tracked separately in `public/js/script-version.js` as `WICKLINE_COMPAT_VERSION`. Terminal 930 v1.0.0 reports Wickline script API compatibility **0.1.24** even though the Terminal 930 product version is 1.0.0. Raise this value only after the corresponding Wickline script API has actually been integrated and tested.
+## Git setup
 
-## Local Git setup
-
-Add the original project once:
+Add the upstream repository once:
 
 ```bash
 git remote add upstream https://github.com/keptaduona/wickline.git
 git fetch upstream
 ```
 
-Check it later:
+Check new upstream work:
 
 ```bash
-git remote -v
 git fetch upstream
-git log --oneline --decorate main..upstream/main
+git log --oneline main..upstream/main
 ```
 
 ## Update procedure
 
-1. Start from a clean, current Terminal 930 `main`.
-2. Create a dedicated branch, for example:
-   ```bash
-   git switch main
-   git pull --ff-only
-   git switch -c update/wickline-0.x.y
-   ```
-3. Fetch upstream:
-   ```bash
-   git fetch upstream
-   ```
-4. Review upstream changes before merging them. Pay special attention to files that Terminal 930 intentionally touches:
-   - `public/js/app.js`
-   - `server.mjs`
-   - `public/js/screener.js`
-   - `public/js/heatmap.js`
-   - `public/js/options.js`
-   - `public/js/news.js`
-   - `lib/history.mjs`
-   - `lib/history-sources.mjs`
-   - desktop/release metadata.
-5. Merge upstream on the update branch:
-   ```bash
-   git merge upstream/main
-   ```
-6. Resolve conflicts by preserving upstream behavior first, then re-applying the smallest Terminal 930 integration point.
-7. Run:
-   ```bash
-   npm test
-   npm run desktop
-   ```
-8. Manually test Live, Market Replay, Screener Replay, Heatmap Replay, Options Replay, News Replay, Replay trading and multi-chart synchronization.
-9. Only then merge the update branch into Terminal 930 `main`.
+1. Start from a clean Terminal 930 `main`.
+2. Create one temporary update branch.
+3. Fetch and review `upstream/main`.
+4. Merge upstream on that branch.
+5. Resolve conflicts by preserving upstream behavior first, then re-applying the smallest Terminal 930 integration.
+6. Run `npm test` and `npm run desktop`.
+7. Manually check Live charts, Market Replay, Screener Replay, Replay trading and multi-chart synchronization.
+8. Merge the tested update branch into `main` and delete the temporary branch.
 
-## Rules for custom code
+## Integration rules
 
-Prefer this order:
+Prefer, in order:
 
-1. reuse an existing Wickline function;
-2. reuse an existing data owner/cache;
-3. reuse provider authentication/rate limiting;
-4. create a small independent adapter only when the workload or data is genuinely different.
+1. existing Wickline functions;
+2. existing data owners and caches;
+3. existing provider authentication and pacing;
+4. a small independent adapter only when the workload is genuinely different.
 
-Avoid:
+Avoid broad upstream rewrites, duplicate provider requesters, unnecessary global caches, or UI panels depending on another panel being open.
 
-- making one UI panel depend on another panel being open;
-- creating a second provider requester/rate limiter;
-- merging chart History and whole-market Screener history into one store;
-- moving Terminal 930-specific calculations into generic upstream rows unless the generic layer actually owns that concept;
-- broad rewrites of upstream modules for naming/style alone.
+## Compatibility identifiers
 
-## Internal compatibility identifiers
+Some internal names still contain `wickline` or `WICKLINE_*` on purpose. Examples include storage namespaces, server detection markers, test/developer variables and migration paths.
 
-Some internal names still contain `wickline` or `WICKLINE_...` on purpose. Examples include storage namespaces, request headers and developer environment variables.
-
-Do not rename these mechanically. They are low-level compatibility details and changing them can invalidate user data or create unnecessary upstream conflicts. User-facing branding remains Terminal 930.
+Do not rename these mechanically. User-facing branding is Terminal 930; internal compatibility names stay unchanged unless there is a concrete technical reason to migrate them.

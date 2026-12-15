@@ -334,7 +334,7 @@ try {
   try {
     runner.dispatch = (_, j) => { job = j; };
     previousRun.call(runner, "indicator('x');", [], {}, { tfSec: 60 });
-    assert.deepEqual(job.ctx, { tfSec: 60, appVersion: null }); // no server answered in this test: never blocks
+    assert.deepEqual(job.ctx, { tfSec: 60, appVersion: WICKLINE_COMPAT_VERSION });
   } finally { runner.dispatch = previousDispatch; }
   count++; console.log('  ok engine errors carry the needed version with a translated message');
 }

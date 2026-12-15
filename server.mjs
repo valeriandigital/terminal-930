@@ -1532,6 +1532,11 @@ async function calendar() {
 
 const symbolEarningsCache = new Map();
 const ISO_DAY = /^\d{4}-\d{2}-\d{2}$/;
+const validIsoDay = (value) => {
+  if (typeof value !== 'string' || !value.match(ISO_DAY)) return false;
+  const t = Date.parse(`${value}T00:00:00Z`);
+  return Number.isFinite(t) && new Date(t).toISOString().slice(0, 10) === value;
+};
 
 async function symbolEarnings(symbol, from, to) {
   const key = `${symbol}|${from}|${to}`;
@@ -1733,7 +1738,7 @@ async function handleApi(url, req, res) {
       let query;
       if (mode === 'eod') {
         const date = p.get('date') || '';
-        if (!ISO_DAY.test(date)) return sendJson(res, 400, { error: 'bad replay date' });
+        if (!validIsoDay(date)) return sendJson(res, 400, { error: 'bad replay date' });
         query = { mode, date };
       } else if (mode === 'intraday') {
         const raw = p.get('at');
@@ -1767,14 +1772,14 @@ async function handleApi(url, req, res) {
     if (url.pathname === '/api/trading/adr') {
       const symbol = (p.get('symbol') || '').trim().toUpperCase();
       const date = p.get('date') || '';
-      if (!/^[A-Z0-9.\-]{1,12}$/.test(symbol) || !ISO_DAY.test(date)) return sendJson(res, 400, { error: 'bad ADR request' });
+      if (!/^[A-Z0-9.\-]{1,12}$/.test(symbol) || !validIsoDay(date)) return sendJson(res, 400, { error: 'bad ADR request' });
       return sendJson(res, 200, { adr: await replayAdr(symbol, date, p.get('include') === '1') });
     }
     if (url.pathname === '/api/trading/earnings') {
       const symbol = (p.get('symbol') || '').trim().toUpperCase();
       const from = p.get('from') || '', to = p.get('to') || '';
       const a = Date.parse(`${from}T00:00:00Z`), b = Date.parse(`${to}T00:00:00Z`);
-      if (!/^[A-Z0-9.\-]{1,12}$/.test(symbol) || !ISO_DAY.test(from) || !ISO_DAY.test(to)
+      if (!/^[A-Z0-9.\-]{1,12}$/.test(symbol) || !validIsoDay(from) || !validIsoDay(to)
         || !Number.isFinite(a) || !Number.isFinite(b) || a > b || b - a > 20 * 366 * 86400e3) {
         return sendJson(res, 400, { error: 'bad earnings range' });
       }
@@ -1794,7 +1799,7 @@ async function handleApi(url, req, res) {
       const rawAt = p.get('at');
       const at = rawAt == null || rawAt === '' ? null : Number(rawAt);
       const spot = Number(p.get('spot'));
-      if (q.error || q.source !== 'yahoo' || !ISO_DAY.test(date) || !(spot > 0) || (rawAt && (!Number.isFinite(at) || at <= 0))) {
+      if (q.error || q.source !== 'yahoo' || !validIsoDay(date) || !(spot > 0) || (rawAt && (!Number.isFinite(at) || at <= 0))) {
         return sendJson(res, 400, { error: 'bad replay options request' });
       }
       if (!history) return sendJson(res, 409, { error: 'Downloaded history is required for options replay' });
@@ -1817,7 +1822,7 @@ async function handleApi(url, req, res) {
       const date = p.get('date') || '';
       const rawAt = p.get('at');
       const at = rawAt == null || rawAt === '' ? null : Number(rawAt);
-      if ((symbol && !/^[A-Z0-9.\-^=]{1,12}$/.test(symbol)) || !ISO_DAY.test(date)
+      if ((symbol && !/^[A-Z0-9.\-^=]{1,12}$/.test(symbol)) || !validIsoDay(date)
         || (rawAt && (!Number.isFinite(at) || at <= 0))) {
         return sendJson(res, 400, { error: 'bad replay news request' });
       }
