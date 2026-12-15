@@ -2108,6 +2108,10 @@ async function selfUpdate(rel) {
 setTimeout(updateCheck, 5000);
 // Downloaded history: the downloads indicator in the status bar (js/history-ui.js).
 if (!POPOUT) initHistoryUI({ openSettings });
+// A live-provider change should take effect immediately instead of waiting for the next ticker/TF switch.
+window.addEventListener('wickline:live-provider', () => {
+  for (const view of views) view.load();
+});
 setInterval(updateCheck, 12 * 3600 * 1000);
 $('#set-updates').addEventListener('change', (e) => {
   store.set('updateCheck', e.target.checked);
