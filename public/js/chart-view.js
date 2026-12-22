@@ -1795,35 +1795,29 @@ export class ChartView {
     return true;
   }
 
-  /** Restores the same historical right edge when a feed cannot jump directly to it. */
-  async restoreTimeframeView(view, gen) {
-    if (!view || gen !== this.loadGen || this.replay || !this.bars.length || this.positionTimeframeView(view)) return;
+  /** Resolve the target history before replacing the visible series, including API-only feeds. */
+  async loadTimeframeBars(f, bars, view, tf, gen) {
     const target = view.end + (this.meta.tzOffset || 0) - 1;
-
-    // Random-access feeds already tried the small window during load(). Never turn that miss into
-    // a download of every month up to today; if automatic downloads are off, ask only for that window.
-    if (this.feed?.loadWindow && (!this.isCrypto || this.feed.pendingAsk || this.tf.sec < 3600 && this.feed.history)) {
-      if (this.feed.pendingAsk && !this.histDeclined) {
-        this.askHistory(this.feed.pendingAsk, {
-          resume: () => {
-            if (gen === this.loadGen && !this.replay) this.load(view);
-          },
-        });
+    if (view.latest || !bars.length || bars[0].time <= target) return bars;
+    const span = Math.max(7 * DAY, Math.max(300, Math.ceil(view.width)) * tf.sec);
+    const from = target - span;
+    if (f.loadWindow) {
+      const w = await f.loadWindow(from, Math.max(300, Math.ceil(span / tf.sec))).catch(() => null);
+      if (gen !== this.loadGen) return bars;
+      if (w?.bars.length && w.bars[0].time <= target) {
+        this.timeframeWindow = true;
+        return w.bars;
       }
-      return;
+      // A missed random-access window should not download every month between now and the target.
+      if (!this.isCrypto || f.pendingAsk || tf.sec < 3600 && f.history) return bars;
     }
-
-    const from = target - Math.max(7 * DAY, Math.max(300, Math.ceil(view.width)) * this.tf.sec);
-    for (let k = 0; k < 15 && this.feed?.canLoadMore && this.bars[0].time > target; k++) {
-      if (!(await this.loadOlder({ from }))) break;
-      if (gen !== this.loadGen || this.replay) return;
+    for (let k = 0; k < 15 && f.canLoadMore && bars[0].time > target; k++) {
+      const first = bars[0].time;
+      const older = (await f.loadOlder(first, { from }).catch(() => [])).filter((b) => b.time < first);
+      if (gen !== this.loadGen || !older.length) break;
+      bars = older.concat(bars);
     }
-    if (gen !== this.loadGen || this.replay || !this.bars.length) return;
-    if (this.bars[0].time > target && this.feed?.pendingAsk && !this.histDeclined) {
-      this.askHistory(this.feed.pendingAsk, { resume: () => this.restoreTimeframeView(view, gen) });
-      return;
-    }
-    this.positionTimeframeView(view);
+    return bars;
   }
 
   /**
@@ -1878,9 +1872,7 @@ export class ChartView {
     }
     this.state.tf = id;
     this.drawings.setContext(this.state.symbol, this.tf.sec);
-    const loaded = this.load(view);
-    const gen = this.loadGen;
-    if (view) loaded.then(() => this.restoreTimeframeView(view, gen));
+    this.load(view);
     this.hooks.onTimeframe?.(this, id);
   }
 
@@ -2200,6 +2192,11 @@ export class ChartView {
     const gen = ++this.loadGen;
     this.pendingTimeframeView = timeframeView;
     this.viewResetPending = null;
+    clearTimeout(this.flushTimer);
+    this.flushTimer = null;
+    this.olderQueue = null;
+    this.loadingOlder = false;
+    this.q('.hist-loading').hidden = true;
     const loading = this.q('.overlay.loading');
     loading.hidden = true;
     const loadingTimer = setTimeout(() => {
@@ -2234,22 +2231,12 @@ export class ChartView {
       let bars = res.bars || [];
       let windowMore = res.more ?? null;
 
-      // A normal timeframe switch can jump straight to a small historical window before anything
-      // is drawn. Replay has its own path below and never enters this branch.
-      if (timeframeView && !timeframeView.latest && !this.replay && f.loadWindow) {
-        const target = timeframeView.end + (this.meta.tzOffset || 0) - 1;
-        if (bars[0].time > target) {
-          const span = Math.max(7 * DAY, Math.max(300, Math.ceil(timeframeView.width)) * tf.sec);
-          const from = target - span;
-          const count = Math.max(300, Math.ceil(span / tf.sec));
-          const w = await f.loadWindow(from, count).catch(() => null);
-          if (gen !== this.loadGen) { f.close(); return; }
-          if (w?.bars.length && w.bars[0].time <= target) {
-            bars = w.bars;
-            this.timeframeWindow = true;
-          }
-        }
+      if (timeframeView && !this.replay) {
+        bars = await this.loadTimeframeBars(f, bars, timeframeView, tf, gen);
+        if (gen !== this.loadGen) { f.close(); return; }
       }
+      const timeframeAsk = timeframeView && !timeframeView.latest && f.pendingAsk
+        && bars[0]?.time > timeframeView.end + (this.meta.tzOffset || 0) - 1 ? f.pendingAsk : null;
 
       const replayChartTime = this.replay
         ? chartSeconds(this.meta, this.replay.clock, this.tzZone, false)
@@ -2289,8 +2276,7 @@ export class ChartView {
       if (this.state.chartType === 'baseline') this.main.applyOptions({ baseValue: { type: 'price', price: this.baselinePrice() } });
       if (this.state.chartType === 'columns') this.main.applyOptions({ base: this.columnsBase() });
       this.drawings.setContext(this.state.symbol, tf.sec);
-      this.renderAll(true);
-      if (timeframeView && !this.replay) this.positionTimeframeView(timeframeView);
+      this.renderAll(true, false, timeframeView);
       this.updateTitle();
       if (this.bars.length) this.tradingHud.load(); else this.tradingHud.clear();
       this.applyAlertLines();
@@ -2306,6 +2292,11 @@ export class ChartView {
         });
       } else {
         this.setStatus('replay');
+      }
+      if (timeframeAsk) {
+        this.askHistory(timeframeAsk, { resume: () => {
+          if (gen === this.loadGen && !this.replay) this.load(timeframeView);
+        } });
       }
       if (replayAsk) {
         this.askHistory(replayAsk, {
@@ -2379,15 +2370,22 @@ export class ChartView {
       // The short history Yahoo keeps for a US stock ran out (the bar saying so waits for its oldest bar to be on screen).
       if (gen === this.loadGen && from == null && !older.length && f.alpacaHint) { this.historyEnd = 'alpaca'; this.syncAlpacaHint(); }
       if (gen !== this.loadGen || this.feed !== f || this.destroyed || !older.length || this.bars[0].time !== first) return 0;
+      const pending = this.viewResetPending;
+      const range = !this.replay && !pending ? this.chart.timeScale().getVisibleLogicalRange() : null;
+      const view = range ? this.timeframeView() : null;
       this.bars = older.concat(this.bars);
       if (this.replay) {
         this.replay.all = older.concat(this.replay.all);
         this.replay.idx += older.length;
       }
-      this.renderAll(false); // the chart keeps its scroll position when data is prepended
-      if (from == null && this.viewResetPending) {
-        const { view } = this.viewResetPending;
-        if (view) this.positionTimeframeView(view); else this.resetView();
+      this.renderAll(false);
+      // A prepend changes logical indices even if it completes long after the reset frame.
+      // Reapply the captured right edge after all series have their new data.
+      if (pending && from == null) {
+        if (pending.view) this.positionTimeframeView(pending.view); else this.resetView();
+      } else if (range) {
+        this.chart.timeScale().setVisibleLogicalRange({ from: range.from + older.length, to: range.to + older.length });
+        this.markViewReset(view);
       }
       this.tradingHud.onHistoryChanged();
       added = older.length;
@@ -2397,8 +2395,10 @@ export class ChartView {
       return 0;
     } finally {
       clearTimeout(note);
-      this.q('.hist-loading').hidden = true;
-      this.loadingOlder = false;
+      if (gen === this.loadGen) {
+        this.q('.hist-loading').hidden = true;
+        this.loadingOlder = false;
+      }
       // Scrolling: still near the oldest bar (a fast scroll, a wide zoom)? Load the next ones too.
       if (added && from == null && gen === this.loadGen) setTimeout(() => this.loadOlderAhead(), 0);
     }
@@ -2411,7 +2411,7 @@ export class ChartView {
    * each of their pages costs Twelve Data credits.
    */
   loadOlderAhead(range = null) {
-    if (this.destroyed || this.loadingOlder || !this.feed?.canLoadMore || !this.bars.length) return;
+    if (this.destroyed || this.loadingFeed || this.pendingTimeframeView || this.viewResetPending || this.histAsk || this.loadingOlder || !this.feed?.canLoadMore || !this.bars.length) return;
     const r = range || this.chart.timeScale().getVisibleLogicalRange();
     if (!r) return;
     const ahead = this.feed.server === false ? 40 : Math.max(1000, 3 * (r.to - r.from));
@@ -2491,7 +2491,7 @@ export class ChartView {
 
   // --- rendering & live updates ---------------------------------------------------
   /** newBars: the bars changed under the same view (a replay cutting or restoring the future): scripts run again, the view stays. */
-  renderAll(resetView, newBars = false) {
+  renderAll(resetView, newBars = false, timeframeView = null) {
     clearTimeout(this.flushTimer);
     this.flushTimer = null;
     this.dirtyFrom = Infinity;
@@ -2515,7 +2515,7 @@ export class ChartView {
     this.drawings.setBars(this.bars, 10 ** -(this.meta?.precision ?? 2));
     this.syncFuture();
     this.chart.applyOptions({ timeScale: { timeVisible: !this.tf.daily } });
-    if (resetView && this.bars.length) this.resetView();
+    if (resetView && this.bars.length) this.resetView(timeframeView);
     this.updateLegend(this.lastCrosshair);
     this.applyPaperMarkers();
     this.updateQuickTrade();
@@ -2527,7 +2527,7 @@ export class ChartView {
    * timeframe: dragging a price axis turns its auto-scaling off, and the next symbol (at a
    * different price) would otherwise open into empty space.
    */
-  resetView() {
+  resetView(view = null) {
     const n = this.bars.length;
     const series = [this.main];
     for (const entry of this.live.values()) for (const { api } of entry.series) series.push(api);
@@ -2535,6 +2535,7 @@ export class ChartView {
     for (const s of series) {
       try { s.priceScale().applyOptions({ autoScale: true }); } catch { /* series without a scale */ }
     }
+    if (this.positionTimeframeView(view)) return;
     this.chart.timeScale().setVisibleLogicalRange({ from: Math.max(-5, n - 150), to: n + (this.futureBars || 10) });
     // The chart applies this range on its next frame, by bar number. Older bars prepended before that
     // frame would leave the view 1,000 bars back, so loadOlderNow sets it again while this is pending.
@@ -2543,7 +2544,11 @@ export class ChartView {
 
   markViewReset(view = null) {
     const mark = this.viewResetPending = { view };
-    requestAnimationFrame(() => { if (this.viewResetPending === mark) this.viewResetPending = null; });
+    requestAnimationFrame(() => {
+      if (this.viewResetPending !== mark) return;
+      this.viewResetPending = null;
+      this.loadOlderAhead();
+    });
   }
 
   /**
@@ -2693,7 +2698,7 @@ export class ChartView {
   }
 
   flush() {
-    if (this.destroyed || this.dirtyFrom === Infinity || !this.main || !this.bars.length) return;
+    if (this.destroyed || this.loadingFeed || this.dirtyFrom === Infinity || !this.main || !this.bars.length) return;
     const from = Math.min(this.dirtyFrom, this.bars.length - 1);
     this.dirtyFrom = Infinity;
     this.lastFlush = performance.now();

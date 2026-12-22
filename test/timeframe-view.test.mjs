@@ -38,10 +38,44 @@ assert.equal(historical.positionTimeframeView(anchor), true);
 assert.deepEqual(historical.chart.timeScale().getVisibleLogicalRange(), { from: 20, to: 23.5 });
 // Binance long timeframes expose loadWindow but return null; the older-page fallback must still run.
 const old = view([bar(start + 10 * 86400)], { from: 0, to: 0 }, 14400);
-old.feed = { loadWindow() {}, canLoadMore: true };
+old.meta.type = 'crypto';
 let paged = 0;
-old.loadOlder = async () => { paged++; old.bars.unshift(bar(start)); return 1; };
-await old.restoreTimeframeView({ end: start + 1, width: 10, right: 0 }, 1);
+const feed = { async loadWindow() { return null; }, canLoadMore: true,
+  async loadOlder() { paged++; return [bar(start)]; } };
+const resolved = await old.loadTimeframeBars(feed, old.bars, { end: start + 1, width: 10, right: 0 }, { sec: 14400 }, 1);
 assert.equal(paged, 1);
-assert.equal(old.chart.timeScale().getVisibleLogicalRange().to, 0);
-console.log('timeframe view: latest, historical, early prepend, crypto history fallback passed');
+assert.equal(resolved[0].time, start);
+assert.equal(old.bars.length, 1, 'old visible bars remain until target history is loaded');
+// A stock random-access miss must not download all intervening months.
+old.meta.type = 'stock';
+old.state.symbol = 'NASDAQ:AAPL';
+await old.loadTimeframeBars(feed, old.bars, { end: start + 1, width: 10, right: 0 }, { sec: 14400 }, 1);
+assert.equal(paged, 1);
+// One range write when the data for the target is ready; no temporary latest/default range.
+old.bars = resolved;
+old.main = { priceScale: () => ({ applyOptions() {} }) };
+old.live = new Map();
+old.compareEntries = new Map();
+let writes = [];
+old.chart.timeScale = () => ({ setVisibleLogicalRange: r => writes.push(r) });
+old.resetView({ end: start + 1, width: 10, right: 0 });
+assert.deepEqual(writes, [{ from: -10, to: 0 }]);
+// A delayed older page can arrive after the initial range reset frame. Even if the renderer
+// shifts its logical indices, the final range must still show the same bars before the next paint.
+const late = view(Array.from({ length: 10 }, (_, i) => bar(start + i * 14400)), { from: 2, to: 7 }, 14400);
+late.feed = { async loadOlder() { return [bar(start - 14400), bar(start - 28800)].reverse(); } };
+late.q = () => ({ hidden: true });
+late.tradingHud = { onHistoryChanged() {} };
+late.renderAll = () => late.chart.timeScale().setVisibleLogicalRange({ from: 0, to: 5 });
+assert.equal(await late.loadOlderNow(), 2);
+assert.deepEqual(late.chart.timeScale().getVisibleLogicalRange(), { from: 4, to: 9 });
+// Rapid switching invalidates a delayed history response.
+let finish;
+const stale = view([bar(start + 10 * 86400)], { from: 0, to: 0 }, 14400);
+stale.meta.type = 'crypto';
+const waiting = stale.loadTimeframeBars({ canLoadMore: true, loadOlder: () => new Promise(r => { finish = r; }) },
+  stale.bars, { end: start + 1, width: 10, right: 0 }, { sec: 14400 }, 1);
+stale.loadGen++;
+finish([bar(start)]);
+assert.equal((await waiting).length, 1);
+console.log('timeframe view: latest, historical, early/late prepend, pre-render history, single reset, stale response passed');
