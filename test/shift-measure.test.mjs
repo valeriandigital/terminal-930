@@ -196,14 +196,57 @@ function gesture() {
     pointAt: (e, outside) => !outside && (e.clientX < 0 || e.clientX > 800 || e.clientY < 0 || e.clientY > 600)
       ? null : { x: Math.max(0, Math.min(800, e.clientX)), y: Math.max(0, Math.min(600, e.clientY)) },
   });
-  const fire = (target, type, values = {}) => {
+  const fire = (target, type, { target: source, ...values } = {}) => {
     const e = new Event(type, { cancelable: true });
+    // Simulate an event captured from a descendant, not dispatched by the window itself.
+    if (source) Object.defineProperty(e, 'target', { value: source });
     Object.assign(e, { pointerId: 7, pointerType: 'mouse', button: 0, buttons: 1, shiftKey: true, clientX: 100, clientY: 500, ...values });
     target.dispatchEvent(e);
     return e;
   };
   return { win, doc, host, l, c, classes, fire, disable: () => { enabled = false; } };
 }
+
+const right = { button: 2, buttons: 2, shiftKey: false };
+
+ok('first right-drag works when a toolbar button loses focus during pointerdown', () => {
+  const g = gesture();
+  g.fire(g.host, 'pointerdown', right);
+  assert.ok(g.c.rightCandidate);
+  // Window capture also receives element blur, between pointerdown and pointermove.
+  g.fire(g.win, 'blur', { target: { tagName: 'BUTTON' } });
+  assert.ok(g.c.rightCandidate, 'element blur must not clear an armed right-drag');
+  g.fire(g.win, 'pointermove', { ...right, clientX: 420, clientY: 400 });
+  assert.equal(g.c.session?.mode, 'right');
+  g.fire(g.win, 'pointerup', { ...right, buttons: 0, clientX: 420, clientY: 400 });
+  assert.equal(g.l.measurement.p2.time, 42 * 3600);
+  assert.equal(g.l.measuring, false);
+  assert.equal(g.c.session, null);
+  g.c.destroy();
+});
+
+ok('actual window blur still discards an armed or active right-drag', () => {
+  for (const active of [false, true]) {
+    const g = gesture();
+    g.fire(g.host, 'pointerdown', right);
+    if (active) g.fire(g.win, 'pointermove', { ...right, clientX: 420, clientY: 400 });
+    g.fire(g.win, 'blur');
+    assert.equal(g.c.rightCandidate, null);
+    assert.equal(g.c.session, null);
+    assert.equal(g.l.measurement, null);
+    g.c.destroy();
+  }
+});
+
+ok('a single right click still passes through without creating a measurement', () => {
+  const g = gesture();
+  assert.equal(g.fire(g.host, 'pointerdown', right).defaultPrevented, false);
+  assert.equal(g.fire(g.win, 'pointerup', { ...right, buttons: 0 }).defaultPrevented, false);
+  assert.equal(g.fire(g.host, 'contextmenu', right).defaultPrevented, false);
+  assert.equal(g.c.rightCandidate, null);
+  assert.equal(g.l.measurement, null);
+  g.c.destroy();
+});
 
 ok('Shift-left click anchors, free movement tracks without held keys or buttons, and a second click completes', () => {
   const g = gesture();

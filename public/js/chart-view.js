@@ -960,7 +960,6 @@ export class ChartView {
     const qt = this.q('.qt');
     this.quickTradeFloat = floatingPanel(this.el, qt, qt.querySelector('.qt-grip'), QUICK_TRADE_POSITION_KEY,
       (rect) => this.defaultQuickTradePosition(rect));
-    rpBar.addEventListener('mousedown', (e) => { if (e.target.closest('button')) e.preventDefault(); });
     const onReplayClick = (e) => {
       const act = e.target.closest('[data-rp]')?.dataset.rp;
       if (act === 'play') this.toggleReplayPlay();

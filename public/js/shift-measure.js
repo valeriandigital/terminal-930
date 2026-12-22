@@ -122,8 +122,10 @@ export class ShiftDragMeasure {
       if (!e.relatedTarget && this.session) this.cancel();
       if (!e.relatedTarget) this.rightCandidate = null;
     });
-    // Focus changes cancel an unfinished gesture, not a completed readout.
-    for (const type of ['blur', 'pagehide']) listen(win, type, () => {
+    // Leaving the window cancels an unfinished gesture, not a completed readout.
+    for (const type of ['blur', 'pagehide']) listen(win, type, (e) => {
+      // Capturing blur also sees toolbar buttons losing focus on the first chart click.
+      if (e.type === 'blur' && e.target !== win) return;
       this.rightCandidate = null;
       if (this.session) this.cancel();
     });
