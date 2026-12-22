@@ -80,4 +80,23 @@ ok('a real drag moves the drawing and makes an undo step', () => {
   assert.equal(l.items[0].p1.price, 50);
 });
 
+ok('rectangle corner resizing and style edits sync through the original two-point storage', () => {
+  mem.clear();
+  const a = makeLayer('RECT'), b = makeLayer('RECT');
+  a.setTool('rect');
+  a.handleClick({ point: { x: 100, y: 200 } });
+  a.handleClick({ point: { x: 500, y: 600 } });
+  assert.ok(a.beginDrag(500, 200));
+  a.dragMove(600, 300);
+  a.endDrag();
+  a.updateSelected({ style: 'dashed', width: 4 });
+  const d = b.items[0];
+  assert.deepEqual(d.p1, { time: 10000, price: 70 });
+  assert.deepEqual(d.p2, { time: 60000, price: 40 });
+  assert.equal(d.style, 'dashed');
+  assert.equal(d.width, 4);
+  assert.deepEqual(JSON.parse(mem.get('wickline.drawings.RECT'))[0], d);
+  assert.equal(b._handles(d).length, 4);
+});
+
 console.log(`drawings-sync: ${n} checks passed`);

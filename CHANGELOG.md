@@ -4,6 +4,11 @@ All notable Terminal 930 changes are recorded here.
 
 Terminal 930 uses semantic versioning for its own releases. Wickline upstream versions are tracked separately in [UPSTREAM.md](UPSTREAM.md).
 
+## 1.0.4 — 2026-12-22
+
+- Resize rectangles by dragging any of their four corners, while preserving the original two-point storage format.
+- Use the existing drawing toolbar for rectangle border thickness and solid, dashed or dotted styles. The default border is now 2 px, including saved rectangles without an explicit width.
+
 ## 1.0.3 — 2026-12-22
 
 - Keep the chart viewport stable when switching timeframes, including when the selected historical date requires additional bars.

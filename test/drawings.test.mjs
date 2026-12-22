@@ -87,6 +87,46 @@ ok('Shift applies to ray, extended line and arrow, not to a rectangle', () => {
   assert.notEqual(r.p2.price, r.p1.price);
 });
 
+ok('all four rectangle corners resize independently, in every placement direction', () => {
+  for (const a of [{ x: 100, y: 200 }, { x: 500, y: 200 }, { x: 100, y: 600 }, { x: 500, y: 600 }]) {
+    const b = { x: 600 - a.x, y: 800 - a.y };
+    for (const [x, y] of [[100, 200], [500, 200], [100, 600], [500, 600]]) {
+      const l = makeLayer();
+      const d = place(l, 'rect', a, b);
+      assert.equal(l._handles(d).length, 4);
+      const opposite = [600 - x, 800 - y];
+      assert.ok(l.beginDrag(x, y));
+      // Cross both axes of the opposite corner; the handle must keep following the mouse.
+      l.dragMove(opposite[0], opposite[1]);
+      const target = [opposite[0] + (x < opposite[0] ? 100 : -100), opposite[1] + (y < opposite[1] ? 50 : -50)];
+      l.dragMove(...target, true);
+      l.endDrag();
+      const corners = l._handles(d).map(([, hx, hy]) => [hx, hy]);
+      assert.ok(corners.some(([hx, hy]) => hx === opposite[0] && hy === opposite[1]), 'opposite corner fixed');
+      assert.ok(corners.some(([hx, hy]) => hx === target[0] && hy === target[1]), 'dragged corner follows pointer');
+      assert.equal(Object.keys(d).filter((k) => /^p[1234]/.test(k)).length, 2, 'only two points stored');
+      assert.ok(l.undo());
+      assert.deepEqual(l.selected.p1, { time: a.x * 100, price: 100 - a.y / 10 });
+      assert.deepEqual(l.selected.p2, { time: b.x * 100, price: 100 - b.y / 10 });
+      assert.ok(l.redo());
+      assert.deepEqual(l._handles(l.selected), l._handles(d));
+    }
+  }
+});
+
+ok('a rectangle corner respects the magnet, a lock and the nearest handle', () => {
+  const l = makeLayer();
+  const d = place(l, 'rect', { x: 100, y: 200 }, { x: 500, y: 205 });
+  assert.ok(l.beginDrag(100, 205), 'the nearer cross corner wins');
+  l.setMagnet('strong');
+  l.dragMove(200, 590);
+  l.endDrag();
+  assert.deepEqual(d.p1, { time: 20000, price: 80 });
+  assert.deepEqual(d.p2, { time: 50000, price: 40 });
+  l.toggleLockSelected();
+  assert.equal(l.beginDrag(200, 600), false);
+});
+
 ok('a ray whose anchors are far offscreen still reaches the visible pane', () => {
   const l = makeLayer();
   const d = { id: 'far-ray', type: 'ray', p1: { time: -1000000, price: 70 }, p2: { time: -900000, price: 70 }, color: '#4FA3F7' };

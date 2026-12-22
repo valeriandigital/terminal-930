@@ -774,6 +774,12 @@ export class DrawingLayer {
         pts.push(['p1', x1, y1], ['p2', this._x(d.p2.time), this._y(d.p2.price)]);
         if (d.p3) pts.push(['p3', x1, this._y(d.p3.price)]); // not while it's being placed
         break;
+      case 'rect': {
+        const x2 = this._x(d.p2.time), y2 = this._y(d.p2.price);
+        // The other two corners combine the stored points' time and price.
+        pts.push(['p1', x1, y1], ['p2', x2, y2], ['p1p2', x1, y2], ['p2p1', x2, y1]);
+        break;
+      }
       case 'channel': {
         const off = d.p3.price - this._linePriceAt(d.p1, d.p2, d.p3.time);
         pts.push(['p1', x1, y1], ['p2', this._x(d.p2.time), this._y(d.p2.price)],
@@ -790,7 +796,10 @@ export class DrawingLayer {
     if (this.measuring || this.tool !== 'cursor' || !this.series) return false;
     const sel = this.selected;
     if (sel && !sel.locked) {
-      const h = this._handles(sel).find(([, hx, hy]) => Math.hypot(hx - x, hy - y) <= HANDLE_PX);
+      const handles = this._handles(sel);
+      // A narrow rectangle can have overlapping hit areas; grab the nearest corner.
+      if (sel.type === 'rect') handles.sort((a, b) => Math.hypot(a[1] - x, a[2] - y) - Math.hypot(b[1] - x, b[2] - y));
+      const h = handles.find(([, hx, hy]) => Math.hypot(hx - x, hy - y) <= HANDLE_PX);
       if (h) {
         this.drag = { item: sel, handle: h[0], start: this._point(x, y, false), orig: clone(sel), x0: x, y0: y, moved: false };
         this.onHistoryChange?.();
@@ -828,10 +837,18 @@ export class DrawingLayer {
       item.p3 = { time: item.p1.time, price: pt.price };
     } else {
       const p = { time: this.timeFromLogical(Math.round(pt.logical)), price: pt.price };
-      // Shift: keep the dragged end level with the other end (a 0° line).
-      const other = d.handle === 'p1' ? item.p2 : d.handle === 'p2' ? item.p1 : null;
-      item[d.handle] = this._flat(item.type, other, p, this.shift);
-      this._setHint(pt.snapped && item[d.handle].price === pt.price ? { time: p.time, price: p.price } : null);
+      let end = p;
+      if (item.type === 'rect' && (d.handle === 'p1p2' || d.handle === 'p2p1')) {
+        // Keep the opposite corner fixed, even when the dragged corner crosses it.
+        const [timeKey, priceKey] = d.handle === 'p1p2' ? ['p1', 'p2'] : ['p2', 'p1'];
+        item[timeKey] = { ...orig[timeKey], time: p.time };
+        item[priceKey] = { ...orig[priceKey], price: p.price };
+      } else {
+        // Shift: keep the dragged end level with the other end (a 0° line).
+        const other = d.handle === 'p1' ? item.p2 : d.handle === 'p2' ? item.p1 : null;
+        end = item[d.handle] = this._flat(item.type, other, p, this.shift);
+      }
+      this._setHint(pt.snapped && end.price === pt.price ? { time: p.time, price: p.price } : null);
     }
     this._changed(false);
   }
@@ -1312,7 +1329,6 @@ export class DrawingLayer {
       case 'rect':
         ctx.fillStyle = rgba(d.color, 0.15);
         ctx.fillRect(Math.min(x1, x2), Math.min(y1, y2), Math.abs(x2 - x1), Math.abs(y2 - y1));
-        ctx.lineWidth = 1;
         ctx.strokeRect(Math.min(x1, x2), Math.min(y1, y2), Math.abs(x2 - x1), Math.abs(y2 - y1));
         break;
       case 'channel': {

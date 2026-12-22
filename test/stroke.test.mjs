@@ -9,8 +9,8 @@ const ok = (name, fn) => { fn(); n++; console.log(`  ok ${name}`); };
 
 ok('there are three styles, and the line and level tools can be restyled', () => {
   assert.deepEqual(STROKE_STYLES, ['solid', 'dashed', 'dotted']);
-  for (const tool of ['trend', 'ray', 'extended', 'arrow', 'channel', 'hline', 'hray', 'vline']) assert.ok(STROKE_TOOLS.has(tool), tool);
-  for (const tool of ['rect', 'fib', 'text', 'measure', 'long', 'short']) assert.ok(!STROKE_TOOLS.has(tool), tool);
+  for (const tool of ['trend', 'ray', 'extended', 'arrow', 'channel', 'hline', 'hray', 'vline', 'rect']) assert.ok(STROKE_TOOLS.has(tool), tool);
+  for (const tool of ['fib', 'text', 'measure', 'long', 'short']) assert.ok(!STROKE_TOOLS.has(tool), tool);
 });
 
 ok('thickness is a whole number of pixels between 1 and 20', () => {
@@ -67,7 +67,7 @@ function recorder() {
   let width = 1, dash = [];
   const ctx = new Proxy({}, {
     get: (_, k) => (k === 'setLineDash' ? (d) => { dash = d; }
-      : k === 'stroke' ? () => strokes.push({ width, dash })
+      : (k === 'stroke' || k === 'strokeRect') ? () => strokes.push({ width, dash })
       : k === 'measureText' ? (s) => ({ width: String(s).length * 7 })
       : k === 'roundRect' ? undefined : () => {}),
     set: (_, k, v) => { if (k === 'lineWidth') width = v; return true; },
@@ -101,23 +101,37 @@ ok('a channel draws both edges in the chosen style; its dashed midline stays as 
   assert.deepEqual(s[2], { width: 1, dash: [4, 4] });
 });
 
-ok('a drawing that is not a line is not affected by a stray style in saved data', () => {
+ok('rectangle borders use the shared default and all three stroke styles', () => {
   const l = makeLayer();
-  const s = draw(l, { id: 'r', type: 'rect', p1: point(10, 50), p2: point(40, 55), color: '#fff', style: 'dashed', width: 9 });
-  assert.ok(s.every((x) => x.dash.length === 0));
+  const r = { id: 'r', type: 'rect', p1: point(10, 50), p2: point(40, 55), color: '#fff' };
+  assert.deepEqual(draw(l, r), [{ width: 2, dash: [] }]);
+  assert.deepEqual(draw(l, { ...r, style: 'solid', width: 1 }), [{ width: 1, dash: [] }]);
+  assert.deepEqual(draw(l, { ...r, style: 'dashed', width: 5 }), [{ width: 5, dash: [22, 16] }]);
+  assert.deepEqual(draw(l, { ...r, style: 'dotted', width: 3 }), [{ width: 3, dash: [3, 6] }]);
+  const active = recorder();
+  l._drawItem(active.ctx, { ...r, style: 'dotted', width: 3 }, { width: 800, height: 600 }, true);
+  assert.deepEqual(active.strokes, [{ width: 3, dash: [3, 6] }, ...Array.from({ length: 4 }, () => ({ width: 2, dash: [] }))]);
+});
+
+ok('measurement strokes ignore stray saved style and thickness', () => {
+  const s = draw(makeLayer(), { type: 'measure', p1: point(10, 50), p2: point(40, 55), color: '#fff', style: 'dotted', width: 9 });
+  assert.ok(s.length > 0);
+  assert.ok(s.every((x) => x.width === 1 && x.dash.length === 0));
 });
 
 ok('style and thickness are saved with the drawing and edited from the toolbar', () => {
-  const l = makeLayer();
-  l.setTool('trend');
-  l.handleClick({ point: { x: 100, y: 300 } });
-  l.handleClick({ point: { x: 500, y: 200 } });
-  const d = l.items.at(-1);
-  assert.equal(d.style, undefined, 'new lines start with the default look');
-  l.updateSelected({ style: 'dotted', width: 4 });
-  assert.equal(d.style, 'dotted');
-  assert.equal(d.width, 4);
-  assert.deepEqual(JSON.parse(JSON.stringify(l.items)).at(-1).style, 'dotted');
+  for (const type of ['trend', 'rect']) {
+    const l = makeLayer();
+    l.setTool(type);
+    l.handleClick({ point: { x: 100, y: 300 } });
+    l.handleClick({ point: { x: 500, y: 200 } });
+    const d = l.items.at(-1);
+    assert.equal(d.style, undefined, 'new drawings start with the default look');
+    l.updateSelected({ style: 'dotted', width: 4 });
+    assert.equal(d.style, 'dotted');
+    assert.equal(d.width, 4);
+    assert.deepEqual(strokeOf(JSON.parse(JSON.stringify(l.items)).at(-1)), { style: 'dotted', width: 4, dash: [4, 8] });
+  }
 });
 
 console.log(`stroke: ${n} checks passed`);
