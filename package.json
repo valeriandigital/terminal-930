@@ -1,6 +1,6 @@
 {
   "name": "wickline",
-  "version": "1.0.2",
+  "version": "1.0.3",
   "description": "Terminal 930 is an open-source trading and market-replay terminal for chart study, stock screening, simulated trading, multi-chart workflows, historical options/news context, indicators and backtesting.",
   "license": "MIT",
   "type": "module",

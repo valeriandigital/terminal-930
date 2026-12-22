@@ -6,6 +6,10 @@ Highlights: Market Replay, Screener Replay, Replay Heatmap, historical Options/N
 
 Basic charting and public-data features work without a Terminal 930 account. Historical Screener/Options/News features can require an Alpaca API key and downloaded-history setup.
 
+## What’s changed
+
+See the [changelog for v{version}](https://github.com/{repo}/blob/v{version}/CHANGELOG.md) for fixes and changes in this release.
+
 ## Download
 
 | Your computer | File |

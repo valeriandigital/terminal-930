@@ -4,6 +4,13 @@ All notable Terminal 930 changes are recorded here.
 
 Terminal 930 uses semantic versioning for its own releases. Wickline upstream versions are tracked separately in [UPSTREAM.md](UPSTREAM.md).
 
+## 1.0.3 — 2026-12-22
+
+- Keep the chart viewport stable when switching timeframes, including when the selected historical date requires additional bars.
+- Preserve the visible chart range when older history loads, and prevent stale loading state from affecting a newer chart request.
+- Fix right-drag measurement after interacting with toolbar or Market Replay controls; measurement remains armed when a button loses focus.
+- Extend regression tests for historical viewport stability and measurement focus handling.
+
 ## 1.0.2 — 2026-12-22
 
 - Integrated Wickline 0.1.28, including Nasdaq market-list and news fixes using Electron Chromium networking, security fixes, Volume Profile indicators, setup import/export and search improvements.
