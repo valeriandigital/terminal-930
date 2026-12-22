@@ -1,7 +1,8 @@
-// Watchlist checks in real Electron windows (#58 #56 #55): arrow keys in the watchlist and Markets,
-// pasting a list of symbols, several named lists with the old list migrated, and the % change sort.
-// A second process checks that the lists and the shown list survive a restart.
-// Run: npm run test:e2e:watchlists. Symbol search is answered by a stub; no live market data is used.
+// Watchlist checks in real Electron windows (#58 #56 #55 #91): arrow keys in the watchlist and Markets,
+// pasting a list of symbols, several named lists with the old list migrated, the % change sort, and
+// the Change column with its own sort. A second process checks that the lists and the shown list
+// survive a restart. Run: npm run test:e2e:watchlists. Symbol search and Yahoo quotes are answered
+// by a stub; no live market data is used.
 import assert from 'node:assert/strict';
 import { mkdtempSync } from 'node:fs';
 import os from 'node:os';
@@ -60,11 +61,21 @@ if (!process.versions.electron) {
       for (let t = 0; t < ms; t += 30) { if (await run(code)) return true; await wait(30); }
       return false;
     };
-    // Symbol search answers from a fixed table; native popups are counted (there must be none).
+    // Symbol search and Yahoo quotes answer from fixed tables; native popups are counted (there must be none).
+    // Quotes: [price, previous close, decimals]. By change AAPL > NVDA > MSFT, by % NVDA > AAPL > MSFT.
     const STUB = `(() => {
       const names = { AAPL: 'Apple Inc.', MSFT: 'Microsoft', TSLA: 'Tesla', NVDA: 'NVIDIA', AMD: 'Advanced Micro Devices' };
+      const quotes = { AAPL: [200, 195, 2], MSFT: [400, 410, 2], NVDA: [100, 97, 2], TSLA: [250.1234, 250, 4], IBM: [220, 220.004, 2], AMD: [120, 118, 2] };
       const real = window.fetch;
       window.fetch = (u, o) => {
+        const qm = /api\\/yahoo\\/quotes\\?symbols=([^&]*)/.exec(String(u?.url ?? u));
+        if (qm) {
+          const rows = decodeURIComponent(qm[1]).split(',').filter((s) => quotes[s]).map((s) => {
+            const [price, prevClose, precision] = quotes[s];
+            return { symbol: s, name: names[s] || s, price, prevClose, change: ((price - prevClose) / prevClose) * 100, precision };
+          });
+          return Promise.resolve(new Response(JSON.stringify(rows), { status: 200, headers: { 'content-type': 'application/json' } }));
+        }
         const m = /api\\/yahoo\\/search\\?q=([^&]*)/.exec(String(u?.url ?? u));
         if (!m) return real(u, o);
         const q = decodeURIComponent(m[1]).toUpperCase();
@@ -216,6 +227,40 @@ if (!process.versions.electron) {
         }
         check('the % change header cycles high to low, low to high, own order', modes.join() === 'desc:true,asc:true,:false', modes.join());
         check('sorting never rewrites the saved order', JSON.stringify(await saved('watchlists')) === order);
+
+        // #91: the Change column, to each symbol's own decimals, and its sort (one column at a time).
+        const cells = () => run(`Object.fromEntries([...document.querySelectorAll('#wl-rows .wl-row')].map((r) => [r.dataset.sym.split(':')[1], r.querySelector('.wl-abs').textContent + ' ' + r.querySelector('.wl-abs').className]))`);
+        const heads = () => run(`['#wl-sort-abs', '#wl-sort'].map((s) => { const h = document.querySelector(s); return (h.dataset.sort ?? '') + h.querySelector('.wl-sort-arrow').textContent; }).join('|')`);
+        const top = async () => (await rowSyms()).slice(0, 3).map((s) => s.split(':')[1]).join();
+        await until(`document.querySelector('#wl-rows .wl-row[data-sym="YAHOO:AAPL"] .wl-abs').textContent !== '—'`, 8000);
+        const c = await cells();
+        check('the Change column: + and green up, red down, the symbol\'s own decimals, a plain zero, — without a quote',
+          c.AAPL === '+5.00 wl-abs up' && c.MSFT === '-10.00 wl-abs down' && c.NVDA === '+3.00 wl-abs up' && c.TSLA === '+0.1234 wl-abs up'
+          && c.IBM === '0.00 wl-abs' && c.BTCUSDT === '— wl-abs', JSON.stringify(c));
+        const fit = await run(`(() => {
+          const panel = document.querySelector('.watchlist').getBoundingClientRect().width;
+          const right = (el) => Math.round(el.getBoundingClientRect().right);
+          const row = document.querySelector('#wl-rows .wl-row[data-sym="YAHOO:AAPL"]');
+          const over = [...document.querySelectorAll('#wl-rows .wl-row:not([hidden]) :is(.wl-price, .wl-abs, .wl-chg)')].filter((e) => e.scrollWidth > e.clientWidth).length;
+          return { panel, over, abs: right(document.querySelector('#wl-sort-abs')) - right(row.querySelector('.wl-abs')), pct: right(document.querySelector('#wl-sort')) - right(row.querySelector('.wl-chg')),
+            label: document.querySelector('#wl-sort-abs').textContent, tip: document.querySelector('#wl-sort-abs').title };
+        })()`);
+        check('the Change header sits over its column in the 310px panel, no value cut', fit.panel === 310 && fit.over === 0 && Math.abs(fit.abs) <= 1 && Math.abs(fit.pct) <= 1
+          && fit.label === 'Chg' && fit.tip.startsWith('Sort by change'), JSON.stringify(fit));
+        const steps = [];
+        for (const head of ['#wl-sort-abs', '#wl-sort-abs', '#wl-sort', '#wl-sort-abs', '#wl-sort-abs', '#wl-sort-abs']) {
+          await click(head);
+          steps.push(`${await top()}/${await heads()}/${await run(`document.querySelector('#wl-rows').classList.contains('wl-sorted')`)}`);
+        }
+        check('the Change header sorts by the amount; % change takes over; one arrow at a time', JSON.stringify(steps) === JSON.stringify([
+          'AAPL,NVDA,MSFT/desc▼|/true', // change, high to low
+          'MSFT,NVDA,AAPL/asc▲|/true', // low to high
+          'NVDA,AAPL,MSFT/|desc▼/true', // % change starts high to low, Change's arrow goes
+          'AAPL,NVDA,MSFT/desc▼|/true', // back to Change: high to low again
+          'MSFT,NVDA,AAPL/asc▲|/true',
+          'AAPL,MSFT,NVDA/|/false', // own order
+        ]), JSON.stringify(steps));
+        check('sorting by change never rewrites the saved order', JSON.stringify(await saved('watchlists')) === order);
         await pickList('wl2');
         check('the shown list is saved', await saved('watchlistActive') === 'wl2' && JSON.stringify(await saved('watchlist')) === '["YAHOO:NVDA","YAHOO:AMD"]');
       }

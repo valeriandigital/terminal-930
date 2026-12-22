@@ -117,15 +117,15 @@ const checkShape = (type, out, n) => {
   }
 };
 
-test(`there are 101 built-in indicators, each well formed (${Object.keys(INDICATORS).length})`, () => {
-  assert.equal(Object.keys(INDICATORS).length, 101);
+test(`there are 103 built-in indicators, each well formed (${Object.keys(INDICATORS).length})`, () => {
+  assert.equal(Object.keys(INDICATORS).length, 103);
   for (const [type, def] of Object.entries(INDICATORS)) {
     assert.ok(def.name && def.short && def.description, `${type} needs name, short and description`);
     assert.ok(CATEGORIES.includes(def.category), `${type} has unknown category ${def.category}`);
     assert.equal(typeof def.overlay, 'boolean', `${type}.overlay`);
     assert.ok(Array.isArray(def.params) && Array.isArray(def.plots) && def.plots.length, `${type} params/plots`);
     assert.equal(new Set(def.plots.map((p) => p.key)).size, def.plots.length, `${type} has duplicate plot keys`);
-    for (const p of def.params) assert.ok(p.type === 'select' ? p.options.includes(p.def) : p.def >= p.min && p.def <= p.max, `${type}.${p.key} default out of range`);
+    for (const p of def.params) assert.ok(p.type === 'select' ? p.options.includes(p.def) : p.type === 'bool' || p.type === 'color' ? typeof p.def === (p.type === 'bool' ? 'boolean' : 'string') : p.def >= p.min && p.def <= p.max, `${type}.${p.key} default out of range`);
     for (const f of def.fills || []) for (const k of [f.from, f.to]) assert.ok(def.plots.some((p) => p.key === k) || k in (f.consts || {}), `${type} fill uses unknown ${k}`);
   }
 });
@@ -134,6 +134,8 @@ test('every built-in indicator runs on 600 bars, stays aligned and is mostly fin
   for (const type of Object.keys(INDICATORS)) {
     const out = run(type, bars);
     checkShape(type, out, bars.length);
+    // A layer indicator (volume profile) has only an invisible anchor plot: its picture is canvas.
+    if (INDICATORS[type].vpLayer) continue;
     for (const plot of INDICATORS[type].plots) {
       const values = out[plot.key];
       if (plot.optional) { assert.ok(values.some(Number.isFinite), `${type}.${plot.key} is never drawn`); continue; }

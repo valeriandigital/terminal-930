@@ -17,8 +17,9 @@ ok('each drawing shows the parts of its points that mean something', () => {
   assert.equal(fields('long'), 'p1:PT p2:PT p3:P', 'the stop shares the entry\'s time');
   assert.equal(fields('arrowUp'), 'p1:PT');
   assert.equal(fields('fib'), 'p1:PT p2:PT');
+  assert.equal(fields('priceNote'), 'p1:PT p2:PT', 'a Price Note has a price anchor and a separate note position');
   assert.deepEqual(editablePoints(null), []);
-  assert.ok(LABEL_TOOLS.has('trend') && LABEL_TOOLS.has('hline') && !LABEL_TOOLS.has('text') && !LABEL_TOOLS.has('fib'));
+  assert.ok(LABEL_TOOLS.has('trend') && LABEL_TOOLS.has('hline') && !LABEL_TOOLS.has('text') && !LABEL_TOOLS.has('fib') && LABEL_TOOLS.has('priceNote'));
 });
 
 ok('the date box: a date on daily charts, date and time otherwise, and back', () => {
@@ -60,6 +61,7 @@ ok('a label sits where it always did until the user moves it (#18)', () => {
   assert.equal(labelPosDefault('hray'), 'left', 'a ray: at its start');
   assert.equal(labelPosDefault('vline'), 'left', 'a vertical line: at the top');
   assert.equal(labelPosDefault('rect'), 'left', 'a rectangle: top left');
+  assert.equal(labelPosDefault('priceNote'), 'left', 'a Price Note: its second point is the note-box anchor');
   assert.equal(labelPosDefault('trend'), 'center', 'a line: above its middle');
 });
 

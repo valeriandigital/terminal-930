@@ -961,4 +961,29 @@ ok('the tools are registered', () => {
   assert.equal(TOOLS.arrowDown.points, 1);
 });
 
+
+ok('Price Note keeps its price anchor separate from the movable note position', () => {
+  const l = makeLayer();
+  const d = place(l, 'priceNote', { x: 100, y: 300 }, { x: 500, y: 250 });
+  assert.equal(d.p1.price, 70);
+  assert.equal(d.p2.price, 75);
+  d.label = 'Support';
+  assert.ok(l.beginDrag(500, 250), 'the second handle moves the note box');
+  l.dragMove(600, 260, false);
+  l.endDrag();
+  assert.equal(d.p1.price, 70, 'the original price anchor stays pinned');
+  assert.equal(d.p2.price, 74, 'the note position moves independently');
+  assert.equal(d.p2.time, 60000);
+});
+
+ok('Price Note renders the anchored price and custom description', () => {
+  const l = makeLayer();
+  const d = place(l, 'priceNote', { x: 100, y: 300 }, { x: 500, y: 250 });
+  d.label = 'Support';
+  const { ctx, calls } = recorder();
+  l._drawItem(ctx, d, { width: 800, height: 400 }, false);
+  const labels = calls.filter(([name]) => name === 'fillText').map(([, value]) => value);
+  assert.deepEqual(labels, ['70', 'Support']);
+});
+
 console.log(`drawings: ${n} checks passed`);

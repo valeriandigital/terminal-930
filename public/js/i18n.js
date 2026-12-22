@@ -15,6 +15,7 @@ import ptBR from './lang/pt-BR.js';
 import it from './lang/it.js';
 import de from './lang/de.js';
 import fr from './lang/fr.js';
+import { writeBlocked } from './storage-lock.js';
 
 /** name: in its own language (the picker shows it as is); locale: the Intl default for numbers and dates. */
 export const LANGUAGES = [
@@ -125,6 +126,7 @@ export function savedLang() {
 
 /** Saves the language (null: follow the system). The caller reloads the page. */
 export function setLang(id) {
+  if (writeBlocked(KEY)) return; // setups were just imported (storage-lock.js)
   try {
     if (DICTS[id]) localStorage.setItem(KEY, JSON.stringify(id));
     else localStorage.removeItem(KEY);

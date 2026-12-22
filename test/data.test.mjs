@@ -1,6 +1,7 @@
 // Tests for the data helpers: ticker mapping, Yahoo's live-price decoding, colors.
 import assert from 'node:assert/strict';
 import { toYahooTicker } from '../lib/market-lists.mjs';
+import { needsChromium } from '../lib/chromium-fetch.mjs';
 import { decodePricing } from '../public/js/yahoo-direct.js';
 import { toTd } from '../public/js/twelvedata.js';
 import { withAlpha } from '../public/js/util.js';
@@ -14,6 +15,12 @@ test('Nasdaq tickers map to Yahoo tickers', () => {
   assert.equal(toYahooTicker('AAPL'), 'AAPL');
   assert.equal(toYahooTicker('BRK/B'), 'BRK-B');
   assert.equal(toYahooTicker('BAC^K'), 'BAC-PK');
+});
+
+test('only the sites that refuse Node inside Electron go through Chromium', () => {
+  for (const u of ['https://api.nasdaq.com/api/screener/etf', 'https://www.nasdaq.com/feed/rssoutbound?category=Markets',
+    'https://japantoday.com/category/business/feed', 'https://www.rba.gov.au/rss/rss-cb-media-releases.xml']) assert.equal(needsChromium(u), true, u);
+  for (const u of ['https://query1.finance.yahoo.com/v7/finance/quote', 'https://notnasdaq.com/', 'https://nasdaq.com.example.org/']) assert.equal(needsChromium(u), false, u);
 });
 
 test('Yahoo tickers map to Twelve Data symbols', () => {

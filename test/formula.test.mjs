@@ -215,6 +215,11 @@ await ok('a quote: the formula on the legs\' prices and its change from their ea
   assert.equal(formulaQuote(ast, [{ price: 110, change: 10 }, null]), null);
   assert.equal(formulaQuote(ast, [{ price: 1 }, { price: 0 }]), null);
   assert.equal(formulaQuote(ast, [{ price: 1 }, { price: 2 }]).change, null);
+  assert.equal(formulaQuote(ast, [{ price: 1 }, { price: 2 }]).prevClose, null);
+  assert.ok(Math.abs(q.prevClose - 2) < 1e-9); // 100 / 50: the watchlist's Change is price - prevClose
+  // A spread below zero: % against |prev| (-10 to -8 is +20%), the change itself is +2.
+  const spread = formulaQuote(parseFormula('A-B').ast, [{ price: 90, change: 0 }, { price: 98, change: -2 }]);
+  assert.ok(Math.abs(spread.price + 8) < 1e-9 && Math.abs(spread.prevClose + 10) < 1e-9 && Math.abs(spread.change - 20) < 1e-9);
 });
 
 // A leg's feed as the chart's createFeed gives it, with its bars and hooks to push updates.

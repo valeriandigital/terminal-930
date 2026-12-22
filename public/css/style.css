@@ -326,6 +326,7 @@ body.popout .hide-popout { display: none; }
 .db-colors { display: flex; gap: 3px; }
 .db-colors button { width: 18px; height: 18px; border-radius: 50%; background: var(--c); border: 2px solid transparent; }
 .db-colors button.on { border-color: var(--text-strong); }
+.db-colors button[data-color="#000000"] { box-shadow: inset 0 0 0 1px var(--text); } /* black stays visible on the dark toolbar */
 .draw-bar > button { width: 28px; height: 28px; display: grid; place-items: center; border-radius: 4px; color: var(--muted); }
 .draw-bar > button:hover { color: var(--text-strong); background: var(--panel-2); }
 .draw-bar > button.db-labels.on { color: var(--text-strong); }
@@ -626,6 +627,15 @@ body.popout .hide-popout { display: none; }
 }
 .wl-cols { height: 26px; color: var(--muted); font-size: 12px; border-bottom: 1px solid var(--border); flex: none; }
 .wl-cols span:nth-child(n + 2) { text-align: right; }
+/* The watchlist also has a Change column (#91): Symbol, Last, Chg, Chg%, ×. Sized for the 310px
+   panel: a thin scrollbar that always keeps its gutter (the header leaves the same 6px), and values
+   too long for their column (5-digit changes, small coins' 8 decimals, +123.45%) in a smaller font. */
+.wl-cols-abs, #wl-rows .wl-row { grid-template-columns: minmax(0, 1fr) 74px 62px 52px 18px; gap: 2px; }
+.wl-cols-abs { padding-right: 12px; }
+#wl-rows { scrollbar-gutter: stable; }
+#wl-rows::-webkit-scrollbar { width: 6px; }
+#wl-rows::-webkit-scrollbar-thumb { background: var(--border); border-radius: 3px; }
+.wl-abs.wl-tight, .wl-chg.wl-tight { font-size: 11px; letter-spacing: -0.2px; }
 .wl-rows { overflow-y: auto; flex: 1; }
 .wl-rows:focus { outline: none; }
 /* Several watchlists: the picker, rename box and buttons above the list; sorting by % change */
@@ -648,7 +658,7 @@ body.popout .hide-popout { display: none; }
 .wl-sym { display: flex; flex-direction: column; min-width: 0; line-height: 1.2; }
 .wl-sym b { color: var(--text-strong); font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .wl-sym small { color: var(--muted); font-size: 11px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.wl-price, .wl-chg { text-align: right; white-space: nowrap; }
+.wl-price, .wl-abs, .wl-chg { text-align: right; white-space: nowrap; }
 .wl-price { color: var(--text-strong); border-radius: 3px; padding: 1px 2px; }
 .wl-del, .wl-star { color: var(--muted); width: 24px; height: 24px; border-radius: 4px; display: grid; place-items: center; }
 .wl-del { opacity: 0; font-size: 18px; line-height: 1; }
@@ -748,7 +758,30 @@ body.popout .hide-popout { display: none; }
   color: var(--text); background: var(--panel-2); font-weight: 600; font-size: 12px;
 }
 .chip-row button.on { background: var(--accent); color: var(--on-accent); }
+/* Symbol search filters: asset chips and the venue menu under the search box.
+   Chips are text-only, the active one a solid inverted pill; the venue menu is a bordered select
+   with a funnel icon, both 30px tall so the row reads as one control bar. */
+.search-filters { display: flex; align-items: center; gap: 8px; padding: 0 14px 10px; }
+.search-filters .chip-row { padding: 0; flex: 1; min-width: 0; gap: 2px; }
+.search-filters .chip-row button {
+  height: 30px; padding: 0 10px; border-radius: 6px;
+  background: transparent; color: var(--text); font-weight: 500; font-size: 13px;
+}
+.search-filters .chip-row button:hover { background: var(--panel-2); }
+.search-filters .chip-row button.on { background: var(--text-strong); color: var(--panel); font-weight: 600; }
+.search-filters .venue { position: relative; display: flex; align-items: center; flex: none; }
+.search-filters .venue svg { position: absolute; left: 9px; color: var(--text); pointer-events: none; }
+.search-filters .venue .select {
+  height: 30px; max-width: 170px; padding: 0 26px 0 29px;
+  border: 1px solid var(--panel-2); border-radius: 6px;
+  background-color: var(--panel); font-size: 13px;
+}
+.search-filters .venue .select:hover { background-color: var(--panel-2); }
 .search-results, .ind-list { overflow-y: auto; padding: 0 6px 8px; }
+/* The search dialog: the head, search box, filters and foot keep their height; only the results
+   scroll. Without this a long result list squeezes the search box (flex-shrink). */
+.search-card > * { flex: none; }
+.search-card > .search-results { flex: 1 1 auto; min-height: 0; }
 .sr-section {
   padding: 10px 12px 4px; color: var(--muted);
   font-size: 11px; font-weight: 600; text-transform: uppercase; letter-spacing: 0.04em;
@@ -773,9 +806,11 @@ body.popout .hide-popout { display: none; }
 .sr-badge[data-src="coinbase"] { --src: #3B82F6; }
 .sr-badge[data-src="bybit"] { --src: #F7A600; }
 .sr-badge[data-src="okx"] { --src: #9CA3AF; }
+.sr-badge[data-src="bitstamp"] { --src: #22C55E; }
 .sr-badge[data-src="yahoo"] { --src: #8B5CF6; }
 .sr-badge[data-src="twelvedata"] { --src: #14B8A6; }
 .sr-badge[data-src="cmc"] { --src: #3861FB; }
+.sr-badge[data-src="vci"] { --src: #008C4B; }
 .sr-empty { padding: 18px 12px; color: var(--muted); }
 .sr-row.sr-formula { grid-template-columns: auto minmax(0, 1fr) auto; }
 .sr-formula .sr-ticker { color: var(--accent-text); }
@@ -885,7 +920,9 @@ body.popout .hide-popout { display: none; }
 .pop-actions { display: flex; justify-content: flex-end; gap: 8px; margin-top: 12px; }
 /* Real script settings (script-settings.js). Only metadata-rich scripts opt into the wider panel. */
 #ind-settings { max-width: calc(100vw - 24px); max-height: min(80vh, calc(100dvh - 24px)); overflow-x: hidden; overscroll-behavior: contain; }
+#ind-settings.dragging, #ind-settings.dragging * { cursor: grabbing; user-select: none; }
 #ind-settings .pop-title, #ind-settings .pop-field > span { min-width: 0; overflow-wrap: anywhere; }
+#ind-settings .pop-title { cursor: grab; }
 #ind-settings .pop-field input, #ind-settings .pop-field select, #ind-settings .pop-field textarea { min-width: 0; max-width: 100%; }
 #ind-settings .pop-field input[type="time"], #ind-settings .pop-field textarea {
   width: 110px; padding: 5px 8px; background: var(--bg); color: var(--text-strong);
@@ -901,36 +938,128 @@ body.popout .hide-popout { display: none; }
   outline: 2px solid var(--accent); outline-offset: 2px; border-color: var(--accent);
 }
 #ind-settings [aria-invalid="true"] { border-color: var(--down); }
+/* Custom select dropdowns (script-settings.js): button field + fixed menu with hint subtitles. */
+#ind-settings .ss-dropdown { position: relative; display: inline-block; min-width: 0; }
+#ind-settings .ss-select-btn {
+  display: flex; align-items: center; justify-content: space-between; gap: 8px;
+  width: 150px; height: 30px; padding: 0 8px 0 10px;
+  background: var(--bg); color: var(--text-strong);
+  border: 1px solid var(--border); border-radius: var(--radius); font: inherit; cursor: pointer;
+}
+#ind-settings .ss-select-btn:hover { border-color: var(--muted); }
+#ind-settings .ss-dropdown.open .ss-select-btn { border-color: var(--accent); }
+#ind-settings .ss-select-value { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+#ind-settings .ss-chev { flex: none; width: 12px; height: 12px; color: var(--muted); transition: transform .15s; }
+#ind-settings .ss-dropdown.open .ss-chev { transform: rotate(180deg); }
+.ss-select-menu {
+  position: fixed; z-index: 31; display: flex; flex-direction: column; gap: 2px;
+  padding: 6px; background: var(--panel); border: 1px solid var(--border);
+  border-radius: 10px; box-shadow: var(--shadow);
+  max-height: min(320px, 60vh); overflow-y: auto;
+}
+.ss-select-menu[hidden] { display: none; }
+.ss-select-menu:not([hidden]) { animation: ssMenuIn .12s ease-out; }
+@keyframes ssMenuIn { from { opacity: 0; transform: translateY(-2px); } }
+.ss-select-option {
+  display: flex; align-items: flex-start; justify-content: space-between; gap: 10px;
+  width: 100%; padding: 7px 9px; border: 0; border-radius: 6px;
+  background: none; color: var(--text); font: inherit; text-align: left; cursor: pointer;
+}
+.ss-select-option:hover, .ss-select-option:focus-visible { background: var(--panel-2); }
+.ss-select-option.on { background: var(--panel-2); color: var(--text-strong); }
+.ss-opt-text { display: flex; flex-direction: column; gap: 1px; min-width: 0; }
+.ss-opt-text small { color: var(--muted); font-size: 11px; line-height: 1.35; }
+.ss-check { flex: none; width: 12px; height: 12px; margin-top: 3px; visibility: hidden; color: var(--accent); }
+.ss-select-option.on .ss-check { visibility: visible; }
+/* Thin, quiet scrollbar for the settings panel; dropdown menus hide theirs and show an
+   edge shadow instead while they can still scroll (see .can-up/.can-down below). */
+#ind-settings { scrollbar-width: thin; scrollbar-color: var(--border) transparent; }
+#ind-settings::-webkit-scrollbar { width: 6px; height: 6px; }
+#ind-settings::-webkit-scrollbar-thumb { background: var(--border); border-radius: 3px; }
+#ind-settings::-webkit-scrollbar-thumb:hover { background: var(--muted); }
+#ind-settings::-webkit-scrollbar-track { background: transparent; }
+.ss-select-menu { scrollbar-width: none; }
+.ss-select-menu::-webkit-scrollbar { display: none; width: 0; height: 0; }
+.ss-select-menu.can-up { box-shadow: var(--shadow), inset 0 16px 14px -12px rgba(0, 0, 0, .45); }
+.ss-select-menu.can-down { box-shadow: var(--shadow), inset 0 -16px 14px -12px rgba(0, 0, 0, .45); }
+.ss-select-menu.can-up.can-down { box-shadow: var(--shadow), inset 0 16px 14px -12px rgba(0, 0, 0, .45), inset 0 -16px 14px -12px rgba(0, 0, 0, .45); }
+/* The list of every native select (js/themed-select.js): the same menu, above every overlay. The
+   highlight follows the keyboard and the mouse (.ts-active); the chosen option keeps its check mark. */
+.ts-menu { z-index: 70; max-width: min(420px, calc(100vw - 16px)); overscroll-behavior: contain; }
+.ts-menu .ss-select-option { align-items: center; white-space: nowrap; cursor: default; }
+.ts-menu .ss-opt-text span { overflow: hidden; text-overflow: ellipsis; }
+.ts-menu .ss-check { margin-top: 0; }
+.ts-menu .ss-select-option.on { background: none; }
+.ts-menu .ss-select-option:hover:not(.ts-active) { background: none; }
+.ts-menu .ss-select-option.ts-active { background: var(--panel-2); }
+.ts-menu .ss-select-option.ts-disabled { opacity: .45; }
+.ts-group { display: flex; flex-direction: column; gap: 2px; }
+.ts-group:not(:first-child) { margin-top: 4px; padding-top: 4px; border-top: 1px solid var(--border); }
+.ts-group-label { padding: 4px 9px 2px; color: var(--muted); font-size: 11px; font-weight: 600; }
+select.ts-open { border-color: var(--accent); }
+.select.ts-open, .replay-bar select.ts-open { background-color: var(--panel-2); }
 .ss-sr-only { position: absolute !important; width: 1px; height: 1px; padding: 0; margin: -1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; border: 0; }
-#ind-settings.script-settings-grouped { width: min(620px, calc(100vw - 24px)); padding: 16px; }
-.script-settings-grouped .pop-title { margin-bottom: 4px; font-size: 15px; }
-.script-settings-grouped .ss-group { min-width: 0; margin: 0; padding: 0; border: 0; }
+#ind-settings.script-settings-grouped { width: min(440px, calc(100vw - 24px)); padding: 18px 18px 14px; border-radius: 14px; }
+.script-settings-grouped .pop-title { margin: 0 0 14px; font-size: 15px; font-weight: 700; }
+.script-settings-grouped .ss-group { min-width: 0; margin: 0 0 16px; padding: 0; border: 0; }
 .script-settings-grouped .ss-group > legend {
-  width: 100%; margin: 0 0 10px; padding: 16px 0 7px; border-bottom: 1px solid var(--border);
-  color: var(--muted); font-size: 11px; font-weight: 700; text-transform: uppercase; letter-spacing: 0.06em; overflow-wrap: anywhere;
+  width: 100%; margin: 0 0 8px; padding: 0;
+  color: var(--text-strong); font-size: 14px; font-weight: 700; overflow-wrap: anywhere;
+}
+.script-settings-grouped .ss-group-body {
+  display: flex; flex-direction: column; gap: 4px;
+  background: var(--panel-2); border-radius: 12px; padding: 10px 14px;
 }
 .script-settings-grouped .ss-ungrouped { padding-top: 10px; }
-.script-settings-grouped .ss-row { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 14px; min-width: 0; margin-bottom: 10px; }
+.script-settings-grouped .ss-row { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 14px; min-width: 0; margin-bottom: 8px; }
+.script-settings-grouped .ss-group-body .ss-row { margin-bottom: 0; }
 .script-settings-grouped .ss-row > .ss-field { flex: 1 1 200px; min-width: 0; margin: 0; }
 .script-settings-grouped .ss-row > .ss-textarea { flex-basis: 100%; }
-/* Standalone enum values (time zones/history/extension modes) must not inherit the 110px numeric-field width. */
-#ind-settings.script-settings-grouped .ss-row:not(.ss-inline) select { width: 240px; max-width: 68%; }
-.script-settings-grouped .ss-inline { padding: 6px 8px; border-radius: var(--radius); background: var(--bg); }
+/* One shared control column (46% of the field) for selects and numeric inputs, values
+   right-aligned — every row ends at the same x. Colour swatches and switches keep their
+   small fixed sizes at that same edge. */
+#ind-settings.script-settings-grouped .ss-row:not(.ss-inline) .ss-dropdown { flex: 0 0 46%; min-width: 0; }
+#ind-settings.script-settings-grouped .ss-row:not(.ss-inline) .ss-select-btn { width: 100%; }
+#ind-settings.script-settings-grouped .ss-row:not(.ss-inline) .pop-field input[type="number"],
+#ind-settings.script-settings-grouped .ss-row:not(.ss-inline) .pop-field input[type="text"] { flex: 0 0 46%; width: auto; text-align: right; }
+/* Controls inside the cards share one height/radius and a border that reads against the card
+   (the generic field border matches the card colour, so numbers looked borderless). */
+#ind-settings.script-settings-grouped .ss-select-btn { height: 32px; border-radius: 8px; }
+#ind-settings.script-settings-grouped .pop-field input[type="number"],
+#ind-settings.script-settings-grouped .pop-field input[type="text"] { height: 32px; border-color: var(--border); border-radius: 8px; }
+#ind-settings.script-settings-grouped .pop-field input[type="number"] { appearance: textfield; -moz-appearance: textfield; }
+#ind-settings.script-settings-grouped .pop-field input[type="number"]::-webkit-outer-spin-button,
+#ind-settings.script-settings-grouped .pop-field input[type="number"]::-webkit-inner-spin-button { -webkit-appearance: none; margin: 0; }
+.script-settings-grouped .ss-inline { padding: 4px 10px; border-radius: 8px; background: var(--bg); }
 .script-settings-grouped .ss-inline > .ss-field { flex: 0 1 auto; gap: 6px; }
 .script-settings-grouped .ss-inline > .ss-bool { flex-direction: row-reverse; justify-content: flex-end; }
 .script-settings-grouped .ss-inline > .ss-bool:first-child { flex: 1 1 80px; }
 .script-settings-grouped .ss-inline > .ss-text, .script-settings-grouped .ss-inline > .ss-number,
 .script-settings-grouped .ss-inline > .ss-select { flex: 1 1 120px; }
 .script-settings-grouped .ss-inline > .ss-textarea { flex: 1 1 100%; }
-#ind-settings.script-settings-grouped input[type="color"] { flex: none; width: 36px; height: 30px; border-color: var(--border); }
-#ind-settings.script-settings-grouped input[type="checkbox"] { flex: none; width: 17px; height: 17px; margin: 0; }
-#ind-settings.script-settings-grouped .pop-actions { position: sticky; bottom: -16px; margin-top: 14px; padding: 10px 0 2px; background: var(--panel); border-top: 1px solid var(--border); }
+#ind-settings.script-settings-grouped input[type="color"] { flex: none; width: 40px; height: 32px; padding: 3px; background: var(--bg); border: 1px solid var(--border); border-radius: 8px; }
+#ind-settings.script-settings-grouped input[type="color"]::-webkit-color-swatch-wrapper { padding: 0; }
+#ind-settings.script-settings-grouped input[type="color"]::-webkit-color-swatch { border-radius: 5px; }
+/* Switch toggles in grouped panels (instead of a plain checkbox): pill track, sliding knob. */
+#ind-settings.script-settings-grouped input[type="checkbox"] {
+  appearance: none; flex: none; width: 36px; height: 20px; margin: 0; padding: 0;
+  border-radius: 999px; border: 1px solid var(--border); background: var(--bg);
+  position: relative; cursor: pointer; transition: background .15s, border-color .15s;
+}
+#ind-settings.script-settings-grouped input[type="checkbox"]::after {
+  content: ""; position: absolute; top: 2px; left: 2px; width: 14px; height: 14px;
+  border-radius: 50%; background: var(--muted); transition: transform .15s, background .15s;
+}
+#ind-settings.script-settings-grouped input[type="checkbox"]:checked { background: var(--accent); border-color: var(--accent); }
+#ind-settings.script-settings-grouped input[type="checkbox"]:checked::after { transform: translateX(16px); background: #fff; }
+#ind-settings.script-settings-grouped .pop-actions { position: sticky; bottom: -14px; margin-top: 12px; padding: 10px 0 2px; background: var(--panel); border-top: 1px solid var(--border); }
 @media (max-width: 420px) {
   #ind-settings.script-settings-grouped { padding: 12px; }
   .script-settings-grouped .ss-inline > .ss-bool:first-child { flex-basis: calc(100% - 56px); }
   .script-settings-grouped .ss-inline > .ss-time { flex: 1 1 104px; }
   .script-settings-grouped .ss-row:not(.ss-inline) > .ss-select { flex-direction: column; align-items: stretch; gap: 6px; }
-  #ind-settings.script-settings-grouped .ss-row:not(.ss-inline) select { width: 100%; max-width: 100%; }
+  #ind-settings.script-settings-grouped .ss-row:not(.ss-inline) .ss-dropdown { flex: 0 0 auto; }
+  #ind-settings.script-settings-grouped .ss-row:not(.ss-inline) .ss-select-btn { width: 100%; max-width: 100%; }
   #ind-settings.script-settings-grouped .ss-time input { width: 100%; }
   #ind-settings.script-settings-grouped .pop-actions { bottom: -12px; }
 }
@@ -1249,7 +1378,7 @@ body.popout .hide-popout { display: none; }
 .replay-bar > button:disabled { opacity: 0.4; cursor: default; }
 .replay-bar > button.on { color: var(--accent-text); background: var(--accent-soft); }
 .replay-bar select { height: 30px; padding: 0 6px; background: transparent; color: var(--text); border: 0; border-radius: 6px; font: inherit; font-size: 12.5px; cursor: pointer; }
-.replay-bar select:hover { background: var(--panel-2); }
+.replay-bar select:hover { background-color: var(--panel-2); }
 .replay-bar select option { background: var(--panel); }
 .rp-time { padding: 0 8px; color: var(--text-strong); font-size: 12.5px; font-variant-numeric: tabular-nums; white-space: nowrap; }
 .replay-bar .rp-exit { padding: 0 10px; font-weight: 600; color: var(--accent-text); white-space: nowrap; }
@@ -1454,7 +1583,7 @@ body.popout .hide-popout { display: none; }
 
 /* Dropdowns in forms and editors: the same inset arrow as the toolbar's .select (the browser's own
    arrow sits against the right border). Last in the file so it wins over the fields' `background`. */
-select.field, .pe-field select, .pop-field select, .st-props select {
+select.field, .pe-field select, .pop-field select, .st-props select, .replay-bar select {
   appearance: none;
   padding-right: 30px;
   background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='10' height='6'%3E%3Cpath d='M1 1l4 4 4-4' stroke='%23787B86' fill='none' stroke-width='1.5'/%3E%3C/svg%3E");
@@ -1498,6 +1627,7 @@ select.field, .pe-field select, .pop-field select, .st-props select {
 .set-history[hidden] { display: none; }
 .set-sec { margin-top: 4px; padding-top: 10px; border-top: 1px solid var(--panel-2); color: var(--text-strong); font-weight: 600; font-size: 12.5px; }
 .set-alpaca-row { display: flex; align-items: center; gap: 8px; }
+.set-setups-row { display: flex; flex-wrap: wrap; gap: 8px; }
 .set-alpaca-row .spacer { flex: 1; }
 #set-alpaca-status.ok { color: var(--up); }
 #set-alpaca-status.err { color: var(--down); }

@@ -1,4 +1,5 @@
 import { locale } from './i18n.js';
+import { writeBlocked } from './storage-lock.js';
 
 export const store = {
   get(key, fallback) {
@@ -10,6 +11,7 @@ export const store = {
     }
   },
   set(key, value) {
+    if (writeBlocked(`wickline.${key}`)) return; // setups were just imported (storage-lock.js)
     try { localStorage.setItem(`wickline.${key}`, JSON.stringify(value)); } catch { /* ignore */ }
   },
 };

@@ -94,7 +94,7 @@ ok('noPlots suppresses new drawings even when their normal budget would overflow
 // --- minimum app version -------------------------------------------------------------------------
 // Terminal 930 product releases and Wickline script-API compatibility are independent versions.
 ok('Terminal 930 keeps an explicit Wickline script API compatibility version', () => {
-  assert.equal(WICKLINE_COMPAT_VERSION, '0.1.24');
+  assert.equal(WICKLINE_COMPAT_VERSION, '0.1.28');
 });
 ok('versions are plain x.y.z and compare numerically, an unknown app version never blocks', () => {
   assert.equal(cleanVersion(' 0.1.24 '), '0.1.24');

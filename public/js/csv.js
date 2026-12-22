@@ -24,3 +24,12 @@ export function tradesCsv(trades, times, zone) {
     iso(times[tr.exitIndex]), tr.exitPrice, tr.qty, fixed(tr.pnl), fixed(tr.pnlPct), fixed(tr.runup), fixed(tr.drawdown), tr.bars]);
   return [head, ...rows].map(csvRow).join('\n');
 }
+
+/** Saves `text` as a file named `name` (the browser's download; on the desktop app, a Save dialog). */
+export function downloadFile(name, text, type = 'text/plain') {
+  const a = document.createElement('a');
+  a.href = URL.createObjectURL(new Blob([text], { type }));
+  a.download = name;
+  a.click();
+  setTimeout(() => URL.revokeObjectURL(a.href), 2000);
+}

@@ -6,8 +6,8 @@ Keep upstream code recognizable and keep Terminal 930-specific behavior in focus
 
 ## Upstream baseline
 
-- Wickline compatibility version: `0.1.24`
-- Recorded upstream commit: `1e5c948e1421aa1a403988a92a49c928dd064345`
+- Wickline compatibility version: `0.1.28`
+- Recorded upstream commit: `1c5196f7d37ce467fe39d85bf8ddf528e0e97e0d`
 - Terminal 930 repository: `valeriandigital/terminal-930`
 
 The current Terminal 930 history records that upstream commit as a parent. New upstream work can therefore be reviewed from that point forward instead of repeatedly revisiting older fork divergence.
@@ -29,7 +29,7 @@ For each update:
 git fetch upstream
 git log --oneline main..upstream/main
 git switch -c maintenance/upstream-update
-git merge --no-ff upstream/main
+git merge --no-ff <verified-upstream-release-tag>
 ```
 
 Resolve conflicts by preserving upstream behavior first, then re-applying the smallest Terminal 930 integration. Run:

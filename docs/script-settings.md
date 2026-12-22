@@ -11,6 +11,7 @@ plot(enabled ? ta.sma(close, 20) : NaN, { editable: false });
 ```
 
 - `group` headings and `inline` rows follow first declaration order. Inline ids are scoped to their group; rows wrap in narrow windows. Without either option the panel stays flat.
+- Selects render as a custom dropdown (button plus a menu of the declared options) for scripts and built-ins alike; the saved value stays the option id. Per-field `when` (show only while another setting holds a value) and `optionHints` (a subtitle per option) are built-in-only for now: script metadata is sanitized without them.
 - `key` must match `/^[A-Za-z][A-Za-z0-9_]{0,47}$/`, be unique (including generated positional keys), and not be `constructor` or `prototype`. A key keeps its saved value when declarations are reordered. Old positional values are **not** migrated to newly keyed settings; changing/removing a key discards its old override on the next run.
 - `hideLabel: true` hides only the visual label: descriptive titles remain accessible. `tooltip` supplies plain-text help. Group names, inline ids and tooltips are limited to 60, 40 and 240 characters respectively.
 - `type: 'time'` uses a minute-precision `HH:MM` value (`00:00`–`23:59`), not a date or timezone conversion. `type: 'textarea'` preserves newlines. Text/textarea values are limited to 1000 characters; the existing 100-input limit is unchanged. The existing native `type: 'color'` still requires `#RRGGBB`.

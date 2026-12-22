@@ -5,6 +5,7 @@ import { sanitizeResult } from './script-sanitize.js';
 import { usesUtcTime } from './script-time.js';
 import { t } from './i18n.js';
 import { cleanVersion, WICKLINE_COMPAT_VERSION } from './script-version.js';
+import { writeBlocked } from './storage-lock.js';
 
 const KEY = 'wickline.scripts';
 const TIMEOUT_MS = 3000;
@@ -209,6 +210,7 @@ function readAll() {
 }
 
 function writeAll(list) {
+  if (writeBlocked(KEY)) return; // setups were just imported (storage-lock.js)
   try { localStorage.setItem(KEY, JSON.stringify(list)); } catch { /* ignore */ }
 }
 

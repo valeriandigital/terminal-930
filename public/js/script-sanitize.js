@@ -278,7 +278,8 @@ export function coerceParam(v, p) {
   if (type === 'bool') return typeof v === 'boolean' ? v : !!p.def;
   if (type === 'select') {
     const options = Array.isArray(p.options) ? p.options : [];
-    return typeof v === 'string' && options.includes(v) ? v : p.def;
+    const aliased = typeof v === 'string' && p.aliases && Object.hasOwn(p.aliases, v) ? p.aliases[v] : v;
+    return typeof aliased === 'string' && options.includes(aliased) ? aliased : p.def;
   }
   if (type === 'time') return normalizeTimeInput(v) || normalizeTimeInput(p.def) || '00:00';
   if (type === 'text' || type === 'textarea') return typeof v === 'string' ? v.slice(0, LIMITS.text) : typeof p.def === 'string' ? p.def.slice(0, LIMITS.text) : '';

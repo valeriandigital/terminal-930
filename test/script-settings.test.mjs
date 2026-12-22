@@ -1,7 +1,7 @@
 // Real declared settings: grouping/HTML, native values, keyboard behavior, and chart save/reset path.
 // Run directly: node test/script-settings.test.mjs (no DOM, package installation or chart required).
 import assert from 'node:assert/strict';
-import { positionSettingsPanel, readSettingsInput, renderSettingsInputs, settingsKeydown, settingsLayout } from '../public/js/script-settings.js';
+import { positionSettingsPanel, readSettingsInput, renderSettingsInputs, settingsKeydown, settingsLayout, visibleParams } from '../public/js/script-settings.js';
 import { normalizeColorInput } from '../public/js/script-sanitize.js';
 
 let count = 0;
@@ -58,7 +58,7 @@ ok('hidden inline labels retain unique accessible names and tooltip descriptions
   const html = renderSettingsInputs(params);
   for (const label of ['ASIA Color', 'ASIA Start', 'ASIA End']) {
     assert.ok(html.includes(`aria-label="${label}"`));
-    assert.ok(html.includes(`class="ss-label ss-sr-only">${label}</span>`));
+    assert.ok(/class="ss-label ss-sr-only" id="study-setting-\d+-lbl">/.test(html) && html.includes(`-lbl">${label}</span>`));
   }
   assert.ok(html.includes('aria-describedby="study-setting-2-hint"'));
   assert.ok(html.includes('id="study-setting-2-hint">Independent ASIA color</span>'));
@@ -80,7 +80,29 @@ ok('all metadata, saved values and option labels are escaped, including textarea
 
 ok('built-in option translations retain the original saved option values', () => {
   const html = renderSettingsInputs([{ key: 'source', label: 'Source', type: 'select', def: 'close', options: ['open', 'close'] }], {}, { optionLabel: (_p, value) => ({ open: 'Open translated', close: 'Close translated' })[value] });
-  assert.ok(html.includes('<option value="close" selected>Close translated</option>'));
+  // The custom dropdown carries the saved value in its hidden input and the translated label
+  // on the button and on the selected option (which wears the check mark class).
+  assert.ok(html.includes('<input type="hidden" data-param="source" value="close">'));
+  assert.ok(/<span class="ss-select-value" id="[^"]+">Close translated<\/span>/.test(html));
+  assert.ok(html.includes('data-value="close" aria-selected="true"'));
+  assert.ok(html.includes('>Close translated</span>'));
+});
+
+ok('conditional fields and hints ignore prototype-chain keys', () => {
+  const ps = [
+    { key: 'toString', label: 'Mode', type: 'select', def: 'x', options: ['x', 'y'] },
+    { key: 'dep', label: 'Dep', def: 1, when: { key: 'toString', value: 'x' } },
+  ];
+  assert.deepEqual(visibleParams(ps, {}).map((p) => p.key), ['toString', 'dep'], 'inherited toString must not hide the conditional field');
+  assert.deepEqual(visibleParams(ps, { toString: 'y' }).map((p) => p.key), ['toString']);
+  const html = renderSettingsInputs([{ key: 's', label: 'S', type: 'select', def: 'toString', options: ['toString', 'constructor'] }], {});
+  assert.ok(!html.includes('<small>'), 'inherited optionHints must not render as hints');
+});
+
+ok('select option hints render as descriptions under the option names', () => {
+  const html = renderSettingsInputs([{ key: 's', label: 'S', type: 'select', def: 'a', options: ['a', 'b'], optionHints: { a: 'First hint' } }], {});
+  assert.ok(html.includes('<small>First hint</small>'));
+  assert.equal(occurrences(html, '<small>'), 1, 'options without a hint get no subtitle');
 });
 
 ok('native swatches retain main hex normalization and fall back to the normalized declared default', () => {
@@ -170,7 +192,7 @@ ok('Escape closes; typing, textarea Enter and native picker keys do not reach ch
 ok('Tab and Shift+Tab wrap at the first/last enabled controls only', () => {
   let focused;
   const first = { focus() { focused = 'first'; } }, middle = {}, last = { focus() { focused = 'last'; } };
-  const panel = { querySelectorAll: () => [first, middle, last, { disabled: true }, { hidden: true }] };
+  const panel = { querySelectorAll: () => [first, middle, last, { disabled: true }, { hidden: true }, { type: 'hidden', focus() { focused = 'hidden-type'; } }, { closest: () => ({}), focus() { focused = 'in-hidden-menu'; } }] };
   const forward = keyEvent('Tab', last);
   settingsKeydown(forward, panel, () => {});
   assert.equal(focused, 'first');
@@ -361,11 +383,13 @@ const classes = new Set();
 let initialFocuses = 0, restoredFocuses = 0;
 const panel = {
   hidden: true, offsetWidth: 296, offsetHeight: 350, style: {}, attributes: {}, listeners: {}, innerHTML: '',
-  classList: { toggle(name, on) { if (on) classes.add(name); else classes.delete(name); } },
+  classList: { toggle(name, on) { if (on) classes.add(name); else classes.delete(name); }, add(name) { classes.add(name); }, remove(name) { classes.delete(name); } },
   setAttribute(key, value) { this.attributes[key] = value; },
   addEventListener(key, fn) { this.listeners[key] = fn; },
   querySelector: () => ({ focus(opts) { assert.deepEqual(opts, { preventScroll: true }); initialFocuses++; } }),
   contains: () => false,
+  getBoundingClientRect: () => ({ left: 12, top: 118 }),
+  setPointerCapture() {},
 };
 const documentListeners = {};
 globalThis.document = { getElementById: (id) => { assert.equal(id, 'ind-settings'); return panel; }, addEventListener: (key, fn) => { documentListeners[key] = fn; } };
@@ -426,6 +450,31 @@ ok('outside clicks close without stealing focus from the clicked destination', (
   documentListeners.mousedown({ target: { closest: () => null } });
   assert.equal(settingsOpen(), false);
   assert.equal(restoredFocuses, 2);
+});
+
+ok('dragging the panel body moves it and a resize keeps the moved position in view', () => {
+  const { v } = chartView();
+  v.openSettings('study', anchor);
+  panel.style.left = '12px'; panel.style.top = '118px';
+  panel.listeners.pointerdown({ button: 0, pointerId: 1, clientX: 100, clientY: 100, target: { closest: () => null } });
+  assert.equal(classes.has('dragging'), true);
+  const x = Math.max(8, Math.min(12 + 140 - 100, window.innerWidth - panel.offsetWidth - 12));
+  const y = Math.max(8, Math.min(118 + 130 - 100, window.innerHeight - panel.offsetHeight - 12));
+  panel.listeners.pointermove({ pointerId: 1, clientX: 140, clientY: 130 });
+  assert.deepEqual(panel.style, { left: `${x}px`, top: `${y}px` });
+  panel.listeners.pointerup({ pointerId: 1 });
+  assert.equal(classes.has('dragging'), false);
+  window.innerWidth = 320; window.innerHeight = 480;
+  panel.listeners.click({ target: { closest: () => ({ dataset: { act: 'close' } }) } });
+  assert.equal(settingsOpen(), false);
+});
+
+ok('a select button is named by its field label plus the chosen value', () => {
+  const html = renderSettingsInputs([{ key: 'mode', type: 'select', label: 'Mode', options: ['a', 'b'], def: 'b' }]);
+  const id = /class="ss-select-btn" id="([^"]+)"/.exec(html)[1];
+  assert.ok(html.includes(`aria-labelledby="${id}-lbl ${id}-val"`));
+  assert.ok(html.includes(`id="${id}-lbl">Mode</span>`));
+  assert.ok(html.includes(`<span class="ss-select-value" id="${id}-val">b</span>`));
 });
 
 delete globalThis.document;

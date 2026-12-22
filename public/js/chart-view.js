@@ -21,7 +21,7 @@ import { BandFill, Countdown, TradeLines } from './primitives.js';
 import { engine, scriptStore } from './scripts.js';
 import { canRunCommunity } from './community.js';
 import { LIMITS, coerceParams, normalizeColorInput, safeColor, validInputKey } from './script-sanitize.js';
-import { positionSettingsPanel, readSettingsInput, renderSettingsInputs, settingsKeydown, settingsLayout } from './script-settings.js';
+import { bindSettingsSelects, closeSettingsSelects, positionSettingsPanel, readSettingsInput, renderSettingsInputs, settingsKeydown, settingsLayout, visibleParams } from './script-settings.js';
 import { ScriptDrawings } from './script-drawings.js';
 import { collectScriptNotices } from './script-notices.js';
 import { esc, formatNumber, formatVolume, uid, withAlpha, fixed, decimalComma, store } from './util.js';
@@ -38,6 +38,7 @@ import { SessionOpenLines } from './custom/session-open-lines.js';
 import { TradingHud } from './custom/trading-hud.js';
 import { futureTimes } from './future-times.js';
 import { clampPosition } from './favorite-tools.js';
+import { VolumeProfileLayer } from './volume-profile-layer.js';
 
 const DAY = 86400;
 const REPLAY_POSITION_KEY = 'replayBarPosition';
@@ -369,7 +370,7 @@ export function scriptDef(res) {
 // Indicator settings popover (one shared element for all charts)
 // ---------------------------------------------------------------------------
 
-const settings = { el: null, view: null, id: null, anchor: null };
+const settings = { el: null, view: null, id: null, anchor: null, pos: null, drag: null };
 
 function initSettings() {
   if (settings.el) return;
@@ -383,20 +384,57 @@ function initSettings() {
     if (act === 'close') closeSettings(true);
     if (act === 'defaults') settings.view?.resetIndicator(settings.id);
   });
+  settings.el.addEventListener('pointerdown', (e) => {
+    if (e.button !== 0 || e.target.closest('input, select, textarea, button, .ss-select-menu')) return;
+    closeSettingsSelects(); // a fixed dropdown menu would stay behind while the panel moves
+    const panel = settings.el;
+    settings.drag = { id: e.pointerId, x: e.clientX, y: e.clientY, left: parseFloat(panel.style.left) || 0, top: parseFloat(panel.style.top) || 0 };
+    settings.pos = { left: settings.drag.left, top: settings.drag.top };
+    panel.classList.add('dragging');
+    if (panel.setPointerCapture) panel.setPointerCapture(e.pointerId);
+  });
+  settings.el.addEventListener('pointermove', (e) => {
+    const drag = settings.drag;
+    if (!drag || drag.id !== e.pointerId) return;
+    const x = Math.max(8, Math.min(drag.left + e.clientX - drag.x, window.innerWidth - settings.el.offsetWidth - 12));
+    const y = Math.max(8, Math.min(drag.top + e.clientY - drag.y, window.innerHeight - settings.el.offsetHeight - 12));
+    settings.pos = { left: x, top: y };
+    settings.el.style.left = `${x}px`;
+    settings.el.style.top = `${y}px`;
+  });
+  for (const type of ['pointerup', 'pointercancel', 'lostpointercapture']) {
+    settings.el.addEventListener(type, (e) => {
+      if (settings.drag?.id !== e.pointerId) return;
+      settings.drag = null;
+      settings.el.classList.remove('dragging');
+    });
+  }
   document.addEventListener('mousedown', (e) => {
     if (!settings.el.hidden && !settings.el.contains(e.target) && !e.target.closest('[data-act="settings"]')) closeSettings();
   });
   window.addEventListener('resize', () => {
-    if (!settings.el.hidden && settings.anchor) positionSettingsPanel(settings.el, settings.anchor, { width: window.innerWidth, height: window.innerHeight });
+    if (settings.el.hidden) return;
+    if (settings.pos) {
+      const x = Math.max(8, Math.min(settings.pos.left, window.innerWidth - settings.el.offsetWidth - 12));
+      const y = Math.max(8, Math.min(settings.pos.top, window.innerHeight - settings.el.offsetHeight - 12));
+      settings.pos = { left: x, top: y };
+      settings.el.style.left = `${x}px`;
+      settings.el.style.top = `${y}px`;
+    } else if (settings.anchor) {
+      positionSettingsPanel(settings.el, settings.anchor, { width: window.innerWidth, height: window.innerHeight });
+    }
   });
 }
 
 export function closeSettings(restoreFocus = false) {
+  closeSettingsSelects();
   if (settings.el) settings.el.hidden = true;
   if (restoreFocus && settings.anchor?.isConnected) settings.anchor.focus();
   settings.view = null;
   settings.id = null;
   settings.anchor = null;
+  settings.pos = null;
+  settings.drag = null;
 }
 
 export const settingsOpen = () => !!settings.el && !settings.el.hidden;
@@ -905,6 +943,7 @@ export class ChartView {
     const toLatest = this.q('.to-latest');
     toLatest.addEventListener('click', () => {
       if (this.timeframeWindow) { toLatest.hidden = true; this.load(); return; }
+      this.viewResetPending = null;
       this.chart.timeScale().scrollToRealTime();
       toLatest.hidden = true;
     });
@@ -1321,6 +1360,14 @@ export class ChartView {
       first.attachPrimitive(prim);
       return { prim, target: first };
     });
+    if (def.vpLayer) {
+      // A canvas layer of its own (volume profile): the anchor series stays invisible. The settings
+      // are read through a getter on every frame, so editing them in the dialog applies at once
+      // (onSettingsInput only re-sets the series data; it does not recreate series).
+      const prim = new VolumeProfileLayer(this, () => ({ ...inst.params, ...def.vpLayer }));
+      first.attachPrimitive(prim);
+      entry.layerPrims = [{ prim, target: first }];
+    }
     if (isHidden(inst)) applyEntryVisibility(entry); // hidden with the eye button: stays hidden when rebuilt
   }
 
@@ -1340,6 +1387,8 @@ export class ChartView {
     try {
       for (const { prim, target } of entry.fillPrims || []) { try { target.detachPrimitive(prim); } catch { /* gone */ } }
       entry.fillPrims = [];
+      for (const { prim, target } of entry.layerPrims || []) { try { target.detachPrimitive(prim); } catch { /* gone */ } }
+      entry.layerPrims = [];
       entry.levelLines = [];
       try { entry.markersApi?.detach(); } catch { /* gone */ }
       entry.markersApi = null;
@@ -1650,6 +1699,7 @@ export class ChartView {
   /** Scrolls the chart to show bars a..b (e.g. one backtest trade). */
   focusBars(a, b) {
     const pad = Math.max(10, Math.round((b - a) * 0.6));
+    this.viewResetPending = null; // this view replaces the latest-bars one
     this.chart.timeScale().setVisibleLogicalRange({ from: a - pad, to: b + pad });
   }
 
@@ -1729,18 +1779,19 @@ export class ChartView {
     const range = this.chart.timeScale().getVisibleLogicalRange();
     if (!range || !this.bars.length) return null;
     const i = Math.max(0, Math.min(this.bars.length - 1, Math.floor(range.to)));
-    const end = this.utcAt(this.bars[i].time) + this.tf.sec;
-    return { end, width: Math.max(1, range.to - range.from), right: range.to - i };
+    const end = this.barUtc(this.bars[i]) + (this.renderedTfSec || this.tf.sec);
+    return { end, width: Math.max(1, range.to - range.from), right: range.to - i, latest: !this.timeframeWindow && i === this.bars.length - 1 };
   }
 
   /** Positions the new timeframe on the same real-time right edge. */
   positionTimeframeView(view) {
     if (!view || this.replay || !this.bars.length) return false;
     const target = view.end + (this.meta.tzOffset || 0) - 1;
-    if (this.bars[0].time > target) return false;
-    const i = Math.max(0, this.indexAtOrBefore(target));
+    if (!view.latest && this.bars[0].time > target) return false;
+    const i = view.latest ? this.bars.length - 1 : Math.max(0, this.indexAtOrBefore(target));
     const to = i + view.right;
     this.chart.timeScale().setVisibleLogicalRange({ from: to - view.width, to });
+    this.markViewReset(view);
     return true;
   }
 
@@ -1751,7 +1802,7 @@ export class ChartView {
 
     // Random-access feeds already tried the small window during load(). Never turn that miss into
     // a download of every month up to today; if automatic downloads are off, ask only for that window.
-    if (this.feed?.loadWindow) {
+    if (this.feed?.loadWindow && (!this.isCrypto || this.feed.pendingAsk || this.tf.sec < 3600 && this.feed.history)) {
       if (this.feed.pendingAsk && !this.histDeclined) {
         this.askHistory(this.feed.pendingAsk, {
           resume: () => {
@@ -1820,7 +1871,7 @@ export class ChartView {
   setTimeframe(tf) {
     const id = tfIdOf(tf);
     if (!id || id === this.state.tf) return;
-    const view = this.replay ? null : this.timeframeView();
+    const view = this.replay ? null : (this.pendingTimeframeView || this.viewResetPending?.view || this.timeframeView());
     if (this.replay && !this.replay.linked) {
       this.replay.bridgeSource = this.captureReplayBridge(tfById(id));
       this.replay.bridgeStep = null;
@@ -2147,6 +2198,8 @@ export class ChartView {
     this.shiftMeasure.cancel();
     this.barInspector?.cancel();
     const gen = ++this.loadGen;
+    this.pendingTimeframeView = timeframeView;
+    this.viewResetPending = null;
     const loading = this.q('.overlay.loading');
     loading.hidden = true;
     const loadingTimer = setTimeout(() => {
@@ -2183,7 +2236,7 @@ export class ChartView {
 
       // A normal timeframe switch can jump straight to a small historical window before anything
       // is drawn. Replay has its own path below and never enters this branch.
-      if (timeframeView && !this.replay && f.loadWindow) {
+      if (timeframeView && !timeframeView.latest && !this.replay && f.loadWindow) {
         const target = timeframeView.end + (this.meta.tzOffset || 0) - 1;
         if (bars[0].time > target) {
           const span = Math.max(7 * DAY, Math.max(300, Math.ceil(timeframeView.width)) * tf.sec);
@@ -2295,7 +2348,7 @@ export class ChartView {
     } finally {
       if (this.loadingFeed === f) this.loadingFeed = null;
       clearTimeout(loadingTimer);
-      if (gen === this.loadGen) loading.hidden = true;
+      if (gen === this.loadGen) { loading.hidden = true; this.pendingTimeframeView = null; }
     }
   }
 
@@ -2307,13 +2360,14 @@ export class ChartView {
   loadOlder(opts) {
     // One at a time: each starts from the oldest bar the one before it left (a load ahead of the
     // scroll and a replay's search for its date could otherwise fetch the same bars twice).
-    const run = (this.olderQueue || Promise.resolve()).catch(() => 0).then(() => this.loadOlderNow(opts));
+    const gen = this.loadGen;
+    const run = (this.olderQueue || Promise.resolve()).catch(() => 0).then(() => gen === this.loadGen ? this.loadOlderNow(opts) : 0);
     this.olderQueue = run;
     return run;
   }
 
   async loadOlderNow({ from = null } = {}) {
-    if (this.destroyed || !this.bars.length) return 0;
+    if (this.destroyed || !this.feed || !this.bars.length) return 0;
     this.loadingOlder = true;
     const f = this.feed, gen = this.loadGen;
     const note = setTimeout(() => { if (gen === this.loadGen) this.q('.hist-loading').hidden = false; }, 400);
@@ -2331,6 +2385,10 @@ export class ChartView {
         this.replay.idx += older.length;
       }
       this.renderAll(false); // the chart keeps its scroll position when data is prepended
+      if (from == null && this.viewResetPending) {
+        const { view } = this.viewResetPending;
+        if (view) this.positionTimeframeView(view); else this.resetView();
+      }
       this.tradingHud.onHistoryChanged();
       added = older.length;
       return added;
@@ -2478,6 +2536,14 @@ export class ChartView {
       try { s.priceScale().applyOptions({ autoScale: true }); } catch { /* series without a scale */ }
     }
     this.chart.timeScale().setVisibleLogicalRange({ from: Math.max(-5, n - 150), to: n + (this.futureBars || 10) });
+    // The chart applies this range on its next frame, by bar number. Older bars prepended before that
+    // frame would leave the view 1,000 bars back, so loadOlderNow sets it again while this is pending.
+    this.markViewReset();
+  }
+
+  markViewReset(view = null) {
+    const mark = this.viewResetPending = { view };
+    requestAnimationFrame(() => { if (this.viewResetPending === mark) this.viewResetPending = null; });
   }
 
   /**
@@ -2684,6 +2750,7 @@ export class ChartView {
   }
 
   positionReplayAt(i, width = this.replayViewWidth()) {
+    this.viewResetPending = null;
     this.chart.timeScale().setVisibleLogicalRange({ from: i - width * 0.8, to: i + width * 0.2 });
   }
 
@@ -3553,18 +3620,11 @@ export class ChartView {
   }
 
   // --- indicator settings ----------------------------------------------------------
-  openSettings(id, anchor) {
-    initSettings();
-    const entry = this.live.get(id);
-    if (!entry?.def) return;
+  /** The settings panel's body (title, fields, actions); re-rendered when conditional fields flip. */
+  settingsBody(entry) {
     const { inst, def } = entry;
-    const el = settings.el;
     const colorPlots = def.plots.filter((p) => p.editable !== false && !p.colorFn && !p.colorsArr);
-    el.classList.toggle('script-settings-grouped', settingsLayout(def.params).grouped);
-    el.setAttribute('role', 'dialog');
-    el.setAttribute('aria-labelledby', 'study-settings-title');
-    // The reusable renderer escapes script metadata and keeps the existing data-param edit path.
-    el.innerHTML = `
+    return `
       <div class="pop-title" id="study-settings-title">${esc(def.name)}</div>
       ${renderSettingsInputs(def.params, inst.params, { optionLabel, normalizeColorInput })}
       ${colorPlots.map((p) => `
@@ -3576,12 +3636,29 @@ export class ChartView {
         <button class="btn-ghost" data-act="defaults">${t('chart.defaults')}</button>
         <button class="btn-primary" data-act="close">${t('common.done')}</button>
       </div>`;
+  }
+
+  openSettings(id, anchor) {
+    initSettings();
+    const entry = this.live.get(id);
+    if (!entry?.def) return;
+    const { inst, def } = entry;
+    const el = settings.el;
+    el.classList.toggle('script-settings-grouped', settingsLayout(def.params).grouped);
+    el.setAttribute('role', 'dialog');
+    el.setAttribute('aria-labelledby', 'study-settings-title');
+    // The reusable renderer escapes script metadata and keeps the existing data-param edit path.
+    closeSettingsSelects();
+    el.innerHTML = this.settingsBody(entry);
+    bindSettingsSelects(); // custom dropdowns (delegated; idempotent)
     el.hidden = false;
     settings.view = this;
     settings.id = id;
     settings.anchor = anchor;
+    settings.pos = null;
+    settings.drag = null;
     positionSettingsPanel(el, anchor, { width: window.innerWidth, height: window.innerHeight });
-    el.querySelector('input, select, textarea, button')?.focus({ preventScroll: true });
+    el.querySelector('input:not([type="hidden"]), select, textarea, button')?.focus({ preventScroll: true });
   }
 
   onSettingsInput(id, t) {
@@ -3594,10 +3671,36 @@ export class ChartView {
       t.setAttribute('aria-invalid', String(v === undefined));
       const current = Object.hasOwn(entry.inst.params, spec.key) ? entry.inst.params[spec.key] : undefined;
       if (v === undefined || v === (current ?? spec.def)) return;
+      // Conditional fields (`when`): note what is shown now, so an edit that flips visibility
+      // (e.g. Session → Custom) re-renders the panel, while typing in a shown field does not
+      // (the caret would be lost).
+      const shownBefore = entry.def.params.some((p) => p.when) ? visibleParams(entry.def.params, entry.inst.params).map((p) => p.key).join(',') : null;
       entry.inst.params[spec.key] = v;
       if (this.bars.length) this.computeAndSet(entry);
       const name = entry.row?.querySelector('.lg-name');
       if (name) name.textContent = this.entryLabel(entry);
+      if (shownBefore !== null && visibleParams(entry.def.params, entry.inst.params).map((p) => p.key).join(',') !== shownBefore) {
+        const el = settings.el, scrollTop = el.scrollTop;
+        closeSettingsSelects();
+        el.innerHTML = this.settingsBody(entry);
+        el.scrollTop = scrollTop;
+        if (settings.pos) { // a dragged panel stays where the user put it, clamped to the window
+          const x = Math.max(8, Math.min(settings.pos.left, window.innerWidth - el.offsetWidth - 12));
+          const y = Math.max(8, Math.min(settings.pos.top, window.innerHeight - el.offsetHeight - 12));
+          el.style.left = `${x}px`;
+          el.style.top = `${y}px`;
+        } else if (settings.anchor) positionSettingsPanel(el, settings.anchor, { width: window.innerWidth, height: window.innerHeight });
+        // Refocus the edited control (the swapped DOM dropped it): the dropdown button for
+        // selects, else the control carrying this data-param, restoring the caret for text.
+        const wrap = [...el.querySelectorAll('.ss-dropdown')].find((w) => w.dataset.select === spec.key);
+        const ctl = wrap?.querySelector('.ss-select-btn') ?? [...el.querySelectorAll('[data-param]')].find((n) => n.dataset.param === spec.key);
+        if (ctl) {
+          ctl.focus({ preventScroll: true });
+          if ((spec.type === 'text' || spec.type === 'textarea') && typeof ctl.value === 'string') {
+            try { ctl.setSelectionRange(ctl.value.length, ctl.value.length); } catch { /* no caret API */ }
+          }
+        }
+      }
     } else if (t.dataset.color) {
       const plot = entry.def.plots.find((p) => p.key === t.dataset.color && p.editable !== false && !p.colorFn && !p.colorsArr);
       const color = normalizeColorInput(t.value);

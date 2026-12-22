@@ -90,7 +90,8 @@ export function volumeProfile(bars, from, to, options = {}) {
 
   // Feeds for forex/indices often report volume 0. Fall back to one unit per bar (Market Profile's
   // time-at-price idea, like anchoredVwap) so the profile is still meaningful instead of all-zero.
-  const anyVolume = bars.slice(first, last + 1).some((b) => Number.isFinite(b?.volume) && b.volume > 0);
+  let anyVolume = false;
+  for (let i = first; i <= last; i++) { const b = bars[i]; if (Number.isFinite(b?.volume) && b.volume > 0) { anyVolume = true; break; } }
   let total = 0;
   for (let i = first; i <= last; i++) {
     const b = bars[i];
@@ -105,7 +106,9 @@ export function volumeProfile(bars, from, to, options = {}) {
       bucket.vol += w; bucket[side] += w;
       continue;
     }
-    for (const bucket of buckets) {
+    const k0 = clamp(Math.floor((lo - min) / width), 0, bins - 1), k1 = clamp(Math.floor((hi - min) / width), 0, bins - 1);
+    for (let k = k0; k <= k1; k++) {
+      const bucket = buckets[k];
       const from = Math.max(lo, bucket.low), to = Math.min(hi, bucket.high);
       const overlap = to - from;
       if (overlap <= 0) continue;
@@ -135,6 +138,8 @@ export function volumeProfile(bars, from, to, options = {}) {
     else if (lv >= 0) { left--; area += buckets[left].vol; }
     else break;
   }
+
+  for (let i = 0; i < bins; i++) points[i].va = i >= left && i <= right;
 
   return {
     points, poc: points[poc].price, val: buckets[left].low, vah: buckets[right].high,

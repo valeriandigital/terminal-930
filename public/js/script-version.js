@@ -6,7 +6,7 @@
 /** The first release that has each script API newer than the original set. */
 // Terminal 930 has its own release version. Community-script `requires` values belong to the
 // Wickline script API lineage, so keep that compatibility version separate from package.json.
-export const WICKLINE_COMPAT_VERSION = '0.1.24';
+export const WICKLINE_COMPAT_VERSION = '0.1.28';
 
 export const API_VERSIONS = Object.freeze({ draw: '0.1.24' });
 

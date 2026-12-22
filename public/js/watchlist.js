@@ -1,7 +1,8 @@
 // The watchlist's order and sections. It is saved as one array of strings: symbols ("YAHOO:AAPL")
 // and section headings ("§Crypto"); a section holds the symbols below it, up to the next heading.
 // Lists saved before sections existed are plain arrays of symbols, so they load unchanged.
-// Several such lists can be kept under names (one shown at a time), and shown sorted by % change.
+// Several such lists can be kept under names (one shown at a time), and shown sorted by % change
+// or by change.
 // Pure functions, unit-tested in test/watchlist.test.mjs; quote-list.js draws the list.
 
 const MARK = '§';
@@ -87,10 +88,50 @@ export function sectionsBySymbol(list) {
   return out;
 }
 
-// --- sorting by % change (a view only: the saved order never changes) -----------
+// --- the change since the previous close (or the 24-hour open for crypto) ---------
+
+/**
+ * A quote's absolute change: price minus the previous close. A quote that carries its previous
+ * close (`prevClose`: formulas, whose % is taken against |prev|) gives it directly; the rest work it
+ * back from the % change (price / (1 + % / 100) is the previous close). No price or %: null.
+ */
+export function absChange(q) {
+  if (!q || !Number.isFinite(q.price)) return null;
+  if (Number.isFinite(q.prevClose)) return q.price - q.prevClose;
+  const pct = q.change;
+  if (!Number.isFinite(pct) || pct <= -100) return null;
+  return (q.price * pct) / (100 + pct);
+}
+
+/**
+ * The Change column's text and color: `decimals` places (the symbol's own price precision),
+ * '+' and 'up' above zero, 'down' below, a plain zero when it rounds to 0 at that precision.
+ * `format(v, decimals)` writes the number (the UI language's formatNumber). No value: '—'.
+ */
+export function changeText(v, decimals, format = (x, d) => x.toFixed(d)) {
+  if (v == null || !Number.isFinite(v)) return { text: '—', dir: '' };
+  const d = Math.max(0, Math.min(12, Number.isInteger(decimals) ? decimals : 2));
+  const r = Number(v.toFixed(d)) || 0; // rounded first, so -0.001 at 2 places is 0 (and -0 is 0)
+  if (r === 0) return { text: format(0, d), dir: '' };
+  return r > 0 ? { text: `+${format(r, d)}`, dir: 'up' } : { text: format(r, d), dir: 'down' };
+}
+
+// --- sorting by % change or by change (a view only: the saved order never changes) ---
 
 /** The header's three clicks: high to low, low to high, then the user's own order (null). */
 export const nextSort = (mode) => (mode === 'desc' ? 'asc' : mode === 'asc' ? null : 'desc');
+
+/**
+ * A click on column `col` ('pct': % change, 'abs': change). The sorted column steps through
+ * nextSort; any other column starts high to low, so one column is sorted at a time.
+ * sort and the result: { by, mode } (mode null: the user's own order).
+ */
+export const clickSort = (sort, col) => (sort?.mode && sort.by === col
+  ? { by: col, mode: nextSort(sort.mode) }
+  : { by: col, mode: 'desc' });
+
+/** What a sorted column compares for one quote: its % change ('pct') or its change ('abs'). */
+export const sortValue = (q, by) => (by === 'abs' ? absChange(q) : q?.change);
 
 /**
  * The order to show `list` in, as indices into it. Sorted ('desc' or 'asc') by changeOf(symbol)

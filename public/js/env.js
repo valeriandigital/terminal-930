@@ -62,6 +62,9 @@ export function dataMode() {
 
 export const isServerMode = () => mode === 'server';
 
+/** Whether the server (once dataMode() has answered) offers a feature, e.g. 'bitstamp'. */
+export const serverHas = (feature) => mode === 'server' && features.includes(feature);
+
 /**
  * This page's version, as its own server reports it (the desktop app, `npm start`), or null when
  * unknown. A server elsewhere (apiBase) may run a different version than this page.

@@ -136,9 +136,20 @@ test('base interval: the source\'s own when it has it, else the largest that div
   assert.equal(plan('3h', 'twelvedata'), '1h×3');
   assert.equal(plan('6h', 'twelvedata'), '2h×3');
   assert.equal(plan('16h', 'twelvedata'), '8h×2');
+  // Vietnam (VCI): minutes, hours and days; everything else groups from those.
+  assert.equal(plan('5m', 'vci'), '1m×5');
+  assert.equal(plan('4h', 'vci'), '1h×4');
+  assert.equal(plan('1W', 'vci'), '1D×7');
+  assert.equal(basePlan(tfById('1M'), 'vci').agg, 'M');
+  // Bitstamp: steps in seconds, 1m to 1D; weeks and months grouped from days.
+  assert.equal(plan('4h', 'bitstamp'), '14400×1 native');
+  assert.equal(plan('10m', 'bitstamp'), '300×2');
+  assert.equal(plan('8h', 'bitstamp'), '14400×2');
+  assert.equal(plan('1W', 'bitstamp'), '86400×7');
+  assert.equal(basePlan(tfById('1M'), 'bitstamp').agg, 'M');
   // Every common timeframe works on every source.
   for (const t of TF_GROUPS.flatMap((g) => g.ids)) {
-    for (const src of ['binance', 'coinbase', 'yahoo', 'twelvedata']) assert.ok(basePlan(tfById(t), src).native, `${t} on ${src}`);
+    for (const src of ['binance', 'coinbase', 'yahoo', 'twelvedata', 'vci', 'bitstamp']) assert.ok(basePlan(tfById(t), src).native, `${t} on ${src}`);
   }
 });
 

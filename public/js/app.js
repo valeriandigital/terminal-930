@@ -24,7 +24,7 @@ import { SymbolSearch, searchAll } from './search.js';
 import { QuoteList } from './quote-list.js';
 import {
   cleanList, isSection, sectionName, symbolsOf, addSection, renameSection, removeSection, moveEntry,
-  loadWatchlists, addList, renameList, removeList, updateList, nextSort,
+  loadWatchlists, addList, renameList, removeList, updateList, clickSort,
 } from './watchlist.js';
 import { resolveSymbols, addSymbols, bulkAddNotice } from './symbol-list.js';
 import { isFormula, formulaEditText } from './formula.js';
@@ -40,7 +40,10 @@ import {
   loadCommunity, communityHtml, communityCount, communityEntry, installedCopy, installCommunity, fetchCommunityCode,
   setCommunityView, likeUrl, isOfficial, authorLabel,
 } from './community.js';
-import { settings, apiUrl, dataMode } from './env.js';
+import { settings, apiUrl, dataMode, appVersion } from './env.js';
+import { downloadFile } from './csv.js';
+import { collectSetups, setupsFile, setupsFileName, readSetupsFile, replaceSetups, isSetupKey, SETUPS_MAX_BYTES } from './setups.js';
+import { blockWrites, writeBlocked } from './storage-lock.js';
 import { tradingSettings as customTradingSettings, saveTradingSettings } from './custom/trading-settings.js';
 import { futureBarsSetting } from './future-times.js';
 import { chosenZone, utcSuffix } from './time-display.js';
@@ -54,6 +57,7 @@ import { TradingPanel } from './trading.js';
 import { HeatmapPanel, groupName as sectorName } from './heatmap.js';
 import { OptionsPanel } from './options.js';
 import { $, esc, store, formatNumber, smartDecimals, fixed } from './util.js';
+import { initThemedSelects } from './themed-select.js';
 import { drawingKeyAction } from './key-actions.js';
 import { t, lang, locale, applyI18n, LANGUAGES, savedLang, setLang } from './i18n.js';
 import {
@@ -62,6 +66,8 @@ import {
 
 // index.html's text in the UI language, before any code below reads or rewrites it.
 applyI18n();
+// Every <select> opens the app's own list in place of the operating system's (js/themed-select.js).
+initThemedSelects();
 
 const POPOUT = new URLSearchParams(location.search).get('popout') === '1';
 if (POPOUT) document.body.classList.add('popout', 'wl-closed');
@@ -92,6 +98,7 @@ const TOOL_ICONS = {
   vline: svg(`<path d="M12 3v18" ${S}/>${dot(12, 12)}`),
   rect: svg(`<rect x="4.5" y="6.5" width="15" height="11" ${S}/>`),
   text: svg(`<path d="M6 6h12M12 6v13" ${S}/>`),
+  priceNote: svg(`<path d="M4 5h16v12H9l-5 4z" ${S}/><path d="M8 9h8M8 13h5" ${S}/>`),
   fib: svg(`<path d="M3 5h18M3 9.5h18M3 13h18M3 19h18" ${S}/>`),
   measure: svg(`<path d="M4 20L20 4M4 14v6h6M20 10V4h-6" ${S}/>`),
   long: svg(`<rect x="4" y="4" width="16" height="8" ${S}/><rect x="4" y="12" width="16" height="6" ${S} stroke-dasharray="2 2"/><path d="M12 9V6" ${S}/>`),
@@ -116,7 +123,7 @@ const TOOL_GROUPS = [
   { id: 'lines', tools: ['trend', 'ray', 'extended', 'arrow', 'channel'] },
   { id: 'levels', tools: ['hline', 'hray', 'vline', 'avwap'] },
   { id: 'volume', tools: ['vprofile'] },
-  { id: 'shapes', tools: ['rect', 'text'] },
+  { id: 'shapes', tools: ['rect', 'text', 'priceNote'] },
   { id: 'symbols', tools: ['arrowUp', 'arrowDown'] },
   { id: 'fib', tools: ['fib', 'measure'] },
   { id: 'positions', tools: ['long', 'short'] },
@@ -177,16 +184,20 @@ function loadWorkspace() {
 let saveTimer = null;
 function saveWorkspace() {
   clearTimeout(saveTimer);
-  saveTimer = setTimeout(() => {
-    ws.charts = ws.charts.map((s, i) => views[i]?.state || s);
-    if (!POPOUT) store.set('workspace', ws);
-    const a = activeView?.state;
-    if (!a) return;
-    const hash = POPOUT
-      ? `c=${encodeURIComponent(b64encode(JSON.stringify(a)))}`
-      : new URLSearchParams({ s: a.symbol, tf: a.tf }).toString();
-    history.replaceState(null, '', `${location.pathname}${location.search}#${hash}`);
-  }, 150);
+  saveTimer = setTimeout(writeWorkspace, 150);
+}
+function writeWorkspace() {
+  // After an import (js/setups.js) the page is reloading: its old charts must not be saved over the
+  // imported ones, in storage or in the address (#s=…&tf=… would override the imported chart).
+  if (writeBlocked('wickline.workspace')) return;
+  ws.charts = ws.charts.map((s, i) => views[i]?.state || s);
+  if (!POPOUT) store.set('workspace', ws);
+  const a = activeView?.state;
+  if (!a) return;
+  const hash = POPOUT
+    ? `c=${encodeURIComponent(b64encode(JSON.stringify(a)))}`
+    : new URLSearchParams({ s: a.symbol, tf: a.tf }).toString();
+  history.replaceState(null, '', `${location.pathname}${location.search}#${hash}`);
 }
 
 // ---------------------------------------------------------------------------
@@ -715,9 +726,11 @@ function syncHeader() {
   $('#source').textContent = v.source === 'FORMULA' ? t('formula.sourceNote')
     : src?.crypto
     ? t('app.src.crypto', { name: src.name })
-    : modeNow === 'static'
-      ? t('app.src.static')
-      : t('app.src.yahoo');
+    : v.source === 'VCI'
+      ? t('app.src.vci')
+      : modeNow === 'static'
+        ? t('app.src.static')
+        : t('app.src.yahoo');
 }
 
 // ---------------------------------------------------------------------------
@@ -908,6 +921,78 @@ $('#settings-form').addEventListener('submit', async (e) => {
   settingsModal.hidden = true;
   location.reload(); // simplest way to reconnect every chart with the new sources
 });
+
+// ---------------------------------------------------------------------------
+// Setups file: export everything to one file, import it on another computer (js/setups.js)
+// ---------------------------------------------------------------------------
+
+const setupsChannel = typeof BroadcastChannel === 'function' ? new BroadcastChannel('wickline-setups') : null;
+const IMPORTED_FLAG = 'wickline.setupsImported'; // sessionStorage: the notice after the reload
+
+/** Stops every save of a setup in this window and reloads it with the imported ones. */
+function reloadWithImportedSetups() {
+  blockWrites(isSetupKey);
+  clearTimeout(saveTimer);
+  // A pop-out keeps its own chart in the address; the main window's #s=…&tf= would override the imported chart.
+  if (!POPOUT) history.replaceState(null, '', `${location.pathname}${location.search}`);
+  location.reload();
+}
+// Another window imported setups: stop saving this window's old ones, and show the new ones.
+setupsChannel?.addEventListener('message', (e) => { if (e.data === 'imported') reloadWithImportedSetups(); });
+
+function setupsStatus(text, cls = '') {
+  const status = $('#set-status');
+  status.textContent = text;
+  status.className = `form-note set-status${cls ? ` ${cls}` : ''}`;
+}
+
+$('#set-export').addEventListener('click', () => {
+  clearTimeout(saveTimer);
+  writeWorkspace(); // the charts as they are now, not as of the last save
+  const now = new Date();
+  const name = setupsFileName(now);
+  downloadFile(name, JSON.stringify(setupsFile({ data: collectSetups(), appVersion: appVersion() || null, now })), 'application/json');
+  setupsStatus(t('app.set.setupsExported', { file: name }), 'ok');
+});
+
+const importInput = $('#set-import-file');
+$('#set-import').addEventListener('click', () => importInput.click());
+importInput.addEventListener('change', async () => {
+  const file = importInput.files?.[0];
+  importInput.value = ''; // the same file can be picked again
+  if (!file) return;
+  setupsStatus('');
+  if (file.size > SETUPS_MAX_BYTES) { setupsStatus(t('app.set.setupsBig'), 'bad'); return; }
+  let read;
+  try {
+    read = readSetupsFile(await file.text());
+  } catch (err) {
+    const key = { big: 'app.set.setupsBig', newer: 'app.set.setupsNewer', empty: 'app.set.setupsEmpty' }[err?.code] || 'app.set.setupsBad';
+    setupsStatus(t(key), 'bad');
+    return;
+  }
+  const date = new Date(read.exported).toLocaleString(locale, { dateStyle: 'medium', timeStyle: 'short' });
+  let ask = t('app.set.setupsAsk', { file: file.name.slice(0, 80), date });
+  if (read.skipped) ask += ` ${t('app.set.setupsSkipped', { count: read.skipped })}`;
+  if (!await askConfirm(ask, { ok: t('app.set.setupsReplace') })) return;
+  setupsChannel?.postMessage('imported'); // pop-outs stop saving before the new setups land, then reload
+  try {
+    replaceSetups(read.data);
+  } catch {
+    setupsStatus(t('app.set.setupsFull'), 'bad'); // the old setups were put back
+    return;
+  }
+  try { sessionStorage.setItem(IMPORTED_FLAG, '1'); } catch { /* no notice then */ }
+  settingsModal.hidden = true;
+  reloadWithImportedSetups();
+});
+
+try {
+  if (sessionStorage.getItem(IMPORTED_FLAG)) {
+    sessionStorage.removeItem(IMPORTED_FLAG);
+    setTimeout(() => toast(t('app.set.setupsImported'), 3500), 300);
+  }
+} catch { /* no sessionStorage */ }
 
 function syncStatus() {
   const s = activeView?.status || 'connecting';
@@ -1678,15 +1763,21 @@ $('#wl-list-del').addEventListener('click', async () => {
   showList(next.active);
 });
 
-// The % change header: high to low, low to high, then the list's own order. The view only: the saved order stays.
-let watchSort = null;
-$('#wl-sort').addEventListener('click', () => {
-  watchSort = nextSort(watchSort);
-  watchlistList.setSort(watchSort);
-  const head = $('#wl-sort');
-  if (watchSort) head.dataset.sort = watchSort; else delete head.dataset.sort;
-  head.querySelector('.wl-sort-arrow').textContent = watchSort === 'desc' ? '▼' : watchSort === 'asc' ? '▲' : '';
-});
+// The change (#91) and % change headers: high to low, low to high, then the list's own order.
+// One column is sorted at a time. The view only: the saved order stays.
+let watchSort = { by: 'pct', mode: null };
+const sortHeads = { abs: $('#wl-sort-abs'), pct: $('#wl-sort') };
+for (const [by, head] of Object.entries(sortHeads)) {
+  head.addEventListener('click', () => {
+    watchSort = clickSort(watchSort, by);
+    watchlistList.setSort(watchSort.mode, watchSort.by);
+    for (const [col, h] of Object.entries(sortHeads)) {
+      const mode = col === watchSort.by ? watchSort.mode : null;
+      if (mode) h.dataset.sort = mode; else delete h.dataset.sort;
+      h.querySelector('.wl-sort-arrow').textContent = mode === 'desc' ? '▼' : mode === 'asc' ? '▲' : '';
+    }
+  });
+}
 
 // ↑ ↓ move through the watchlist or the Markets list, whichever was clicked (or focused) last (#58).
 let keyList = null; // 'watchlist' | 'markets' | null
@@ -1848,8 +1939,8 @@ function renderAlerts(items = alerts.items) {
         ${a.message ? `<small>${esc(a.message)}</small>` : ''}<small class="${a.active ? 'up' : 'muted'}">${esc(meta)}</small></div>
       <div class="al-actions">
         <button data-al="line" data-id="${esc(a.id)}" title="${esc(t('alert.lineSettings'))}" aria-label="${esc(t('alert.lineSettings'))}">⚙</button>
-        ${a.active ? '' : `<button data-al="rearm" data-id="${a.id}" title="${esc(t('alert.restart'))}">↻</button>`}
-        <button data-al="del" data-id="${a.id}" title="${esc(t('common.delete'))}" aria-label="${esc(t('common.delete'))}">×</button>
+        ${a.active ? '' : `<button data-al="rearm" data-id="${esc(a.id)}" title="${esc(t('alert.restart'))}">↻</button>`}
+        <button data-al="del" data-id="${esc(a.id)}" title="${esc(t('common.delete'))}" aria-label="${esc(t('common.delete'))}">×</button>
       </div></div>`;
   }).join('') || `<div class="wl-empty">${esc(t('alert.empty'))}</div>`;
 }

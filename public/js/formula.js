@@ -463,17 +463,18 @@ export function applyTick(bars, { time, utcTime, price }, tf, tz = 0, own = null
 
 /**
  * A formula's quote from its legs' quotes ({ price, change } in symbol order, change in % since the
- * previous close or 24 h): its value now and its % change from the formula on the legs' earlier prices.
- * Null until every leg has a price.
+ * previous close or 24 h): its value now, its value on the legs' earlier prices (prevClose) and its
+ * % change from that. The % is taken against |prevClose|, so a spread below zero can't give the
+ * change back from the %: the watchlist's Change column reads prevClose. Null until every leg has a price.
  */
 export function formulaQuote(ast, quotes) {
   if (!quotes.length || !quotes.every((q) => q && Number.isFinite(q.price))) return null;
   const price = evaluate(ast, quotes.map((q) => q.price));
   if (!Number.isFinite(price)) return null;
-  let change = null;
+  let change = null, prevClose = null;
   if (quotes.every((q) => Number.isFinite(q.change) && q.change > -100)) {
     const prev = evaluate(ast, quotes.map((q) => q.price / (1 + q.change / 100)));
-    if (Number.isFinite(prev) && prev !== 0) change = ((price - prev) / Math.abs(prev)) * 100;
+    if (Number.isFinite(prev) && prev !== 0) { change = ((price - prev) / Math.abs(prev)) * 100; prevClose = prev; }
   }
-  return { price, change, precision: decimalsFor(price) };
+  return { price, change, prevClose, precision: decimalsFor(price) };
 }

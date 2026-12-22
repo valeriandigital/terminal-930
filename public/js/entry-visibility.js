@@ -28,6 +28,7 @@ export function applyEntryVisibility(entry) {
   for (const { api } of entry.series || []) api.applyOptions({ visible: shown });
   for (const line of entry.levelLines || []) line.applyOptions({ lineVisible: shown });
   for (const { prim } of entry.fillPrims || []) prim.setHidden(!shown);
+  for (const { prim } of entry.layerPrims || []) prim.setHidden(!shown);
   entry.tradeLines?.setHidden(!shown);
   entry.drawPrim?.setHidden(!shown);
   syncMarkers(entry);

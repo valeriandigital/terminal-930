@@ -12,6 +12,7 @@ import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { gzipSync } from 'node:zlib';
 import { fetchUsList } from './lib/market-lists.mjs';
+import { siteFetch } from './lib/chromium-fetch.mjs';
 import { cleanSpikes, fixFxDailyCloses, fixFxIntradayBars, isStaleHistory, spliceFreshTail } from './lib/clean-bars.mjs';
 import { technicals, buildRow, insights } from './lib/screener.mjs';
 import { buildReplayScreener } from './lib/screener-replay.mjs';
@@ -22,6 +23,7 @@ import { replayNews } from './lib/replay-news.mjs';
 import { parseFomc, shapeEcon, shapeEarning, shapeEarnings } from './lib/calendar.mjs';
 import { MARKETS, MARKET_ORDER, FX_FALLBACK, usCountries, quoteCapUsd, shapeIntlEarnings, shapeListings, mergeMarkets } from './lib/markets.mjs';
 import { HEATMAP_MARKETS, heatmapMarket, marketStocks } from './lib/heatmap-markets.mjs';
+import { vciBars, vciGranularity, vciListing, vciMeta, vciQuotes, VCI_TZ_OFFSET } from './lib/vci.mjs';
 import { metalFutures } from './lib/search-aliases.mjs';
 import { optionsQuery, optionsBody } from './lib/options.mjs';
 import { replayOptionsChain } from './lib/replay-options.mjs';
@@ -64,6 +66,7 @@ export const PAGE_CONNECT_SRC = [
   'https://api.exchange.coinbase.com', 'wss://ws-feed.exchange.coinbase.com',
   'https://api.bybit.com', 'https://api.bytick.com', 'wss://stream.bybit.com', 'wss://stream.bytick.com',
   'https://www.okx.com', 'https://aws.okx.com', 'wss://ws.okx.com:8443',
+  'https://www.bitstamp.net', 'wss://ws.bitstamp.net',
   'https://api.twelvedata.com', 'wss://streamer.finance.yahoo.com',
   'https://raw.githubusercontent.com', 'https://api.github.com',
 ];
@@ -125,6 +128,79 @@ async function yahooGet(pathAndQuery, ttlMs) {
   // Yahoo rate-limits bursts; serve the last good copy rather than failing.
   if (hit && lastErr.status !== 404) return hit.data;
   throw lastErr;
+}
+
+// Vietcap (VCI): Vietnamese candles for HOSE, HNX, UPCOM and the VN indices (lib/vci.mjs maps
+// them). Its API only answers requests that look like they come from its own site, which a
+// browser page cannot fake, so the app asks this server instead.
+const VCI_BASE = 'https://trading.vietcap.com.vn';
+const VCI_LIST_URL = 'https://ai.vietcap.com.vn/api/get_all_tickers';
+const VCI_HEADERS = {
+  'User-Agent': UA, Accept: 'application/json, text/plain, */*', 'Content-Type': 'application/json',
+  Origin: VCI_BASE, Referer: `${VCI_BASE}/`,
+};
+const VCI_TICKER = /^[A-Za-z0-9_.^]{1,20}$/;
+
+async function vciFetch(url, init) {
+  const r = await fetch(url, { ...init, signal: AbortSignal.timeout(12000) });
+  const data = await r.json().catch(() => null);
+  if (!r.ok || !data) {
+    const err = new Error(`VCI HTTP ${r.status}`);
+    err.status = r.status === 404 || r.status === 403 ? r.status : 502; // 403: Vietcap blocks the caller's region
+    throw err;
+  }
+  return data;
+}
+
+/** Candles ending at `to` (unix seconds): VCI ignores `from` and returns `countBack` bars. */
+function vciChart(symbol, tf, to, count) {
+  const timeFrame = vciGranularity(tf);
+  if (!timeFrame) {
+    const err = new Error('unsupported timeframe');
+    err.status = 400;
+    throw err;
+  }
+  const end = Number.isFinite(to) && to > 0 ? Math.floor(to) : Math.floor(Date.now() / 1000);
+  const countBack = Math.max(1, Math.min(5000, Math.floor(count) || 1000));
+  return vciFetch(`${VCI_BASE}/api/chart/OHLCChart/gap-chart`, {
+    method: 'POST', headers: VCI_HEADERS,
+    body: JSON.stringify({ symbols: [symbol], from: end - countBack * 86400, to: end, timeFrame, countBack }), // VCI ignores `from`: it returns countBack bars
+  });
+}
+
+/** Every listed Vietnamese instrument, cached for six hours (it changes rarely). */
+async function vciSymbols() {
+  const key = 'vci:list';
+  const hit = cache.get(key);
+  if (hit && Date.now() - hit.t < 6 * 3600 * 1000) return hit.data;
+  const data = await vciFetch(VCI_LIST_URL, { headers: { 'User-Agent': UA, Accept: 'application/json' } });
+  const symbols = vciListing(data);
+  if (cache.size > 400) cache.clear();
+  cache.set(key, { t: Date.now(), data: { symbols } });
+  return { symbols };
+}
+
+/** Last price, reference price and percent change for a batch of instruments (one VCI request). */
+async function vciBoard(symbols) {
+  const payload = await vciFetch(`${VCI_BASE}/api/price/symbols/getList`, {
+    method: 'POST', headers: VCI_HEADERS, body: JSON.stringify({ symbols }),
+  });
+  return { quotes: vciQuotes(payload) };
+}
+
+// Bitstamp's ticker for every pair. Its CDN serves a cached copy without the CORS header Bitstamp's
+// other endpoints carry, so a page can't read it reliably and asks this server instead (its charts,
+// pairs and live trades stay direct, public/js/crypto-exchanges.js). Kept 10 seconds.
+async function bitstampTicker() {
+  const key = 'bitstamp:ticker';
+  const hit = cache.get(key);
+  if (hit && Date.now() - hit.t < 10000) return hit.data;
+  const r = await fetch('https://www.bitstamp.net/api/v2/ticker/', { headers: { 'User-Agent': UA, Accept: 'application/json' }, signal: AbortSignal.timeout(12000) });
+  const data = await r.json().catch(() => null);
+  if (!r.ok || !Array.isArray(data)) throw Object.assign(new Error(`Bitstamp HTTP ${r.status}`), { status: 502 });
+  if (cache.size > 400) cache.clear();
+  cache.set(key, { t: Date.now(), data });
+  return data;
 }
 
 // Timeframe → Yahoo request settings: yahooPlan() in public/js/timeframes.js. Any timeframe works:
@@ -272,7 +348,9 @@ function normalizeChart(json, tfCfg) {
   return out;
 }
 
-async function yahooChart(symbol, tf, live, prepost = false, overnight = false) {
+// trusted: the request came from Wickline's own page (trustedRequest). Only then the overnight bars,
+// which may download from Alpaca with the user's key, and meta.overnight, which says a key is set.
+async function yahooChart(symbol, tf, live, prepost = false, overnight = false, trusted = false) {
   const t = parseTf(tf);
   const cfg = t && yahooPlan(t);
   if (!cfg) throw Object.assign(new Error(`Unsupported timeframe ${tf}`), { status: 400 });
@@ -299,7 +377,7 @@ async function yahooChart(symbol, tf, live, prepost = false, overnight = false) 
   noteYahoo(symbol, cfg, prepost && !cfg.daily, out, live);
   if (fromMinutes && !out.bars.length && out.meta.type === 'OPTION') return { ...out, bars: (await minutes()).bars };
   const done = !live && !cfg.aggregate ? await freshenTail(symbol, cfg, json, out, prepost) : out;
-  return cfg.daily ? done : withOvernight(symbol, cfg, done, out.history, prepost && overnight);
+  return cfg.daily || !trusted ? done : withOvernight(symbol, cfg, done, out.history, prepost && overnight);
 }
 
 const nightTopUp = new Map(); // Alpaca symbol -> { at, from }: when its overnight bars were last brought up to date, back to where
@@ -398,7 +476,7 @@ function noteYahoo(symbol, cfg, prepost, out, live) {
     if (!byMonth.has(ym)) byMonth.set(ym, []);
     byMonth.get(ym).push({ ...b, time: utc });
   }
-  for (const [ym, bars] of byMonth) history.store.writeMonth(key, ym, bars).catch(() => {});
+  for (const [ym, bars] of byMonth) history.store.writeMonth(key, ym, bars, { touch: false }).catch(() => {});
 }
 
 /** All of Yahoo's 1-minute bars (the last 30 days, 7 days a request) into the store, every 6 hours at most. */
@@ -1259,7 +1337,7 @@ async function fetchFeed(feed) {
   if (hit?.etag) headers['If-None-Match'] = hit.etag;
   if (hit?.modified) headers['If-Modified-Since'] = hit.modified;
   try {
-    const r = await fetch(feed.url, { headers, signal: AbortSignal.timeout(8000) });
+    const r = await siteFetch(feed.url, { headers, signal: AbortSignal.timeout(8000) });
     if (r.status === 304 && hit) { hit.t = Date.now(); delete hit.error; return hit; }
     if (!r.ok) throw new Error(`HTTP ${r.status}`);
     const entry = { t: Date.now(), items: parseFeed(await r.text(), feed), etag: r.headers.get('etag'), modified: r.headers.get('last-modified') };
@@ -1712,7 +1790,7 @@ function sendJson(res, status, body) {
 
 async function handleApi(url, req, res) {
   const p = url.searchParams;
-  if (url.pathname === '/api/health') return sendJson(res, 200, { app: 'wickline', version: VERSION, features: ['yahoo', 'stream', 'universe', 'screener', 'stock-screener', 'news', 'calendar', 'cryptocap', ...(history ? ['history'] : [])] });
+  if (url.pathname === '/api/health') return sendJson(res, 200, { app: 'wickline', version: VERSION, features: ['yahoo', 'stream', 'universe', 'screener', 'stock-screener', 'news', 'calendar', 'cryptocap', 'vci', 'bitstamp', ...(history ? ['history'] : [])] });
   if (url.pathname.startsWith('/api/history/')) return handleHistory(url, req, res);
   if (url.pathname === '/api/yahoo/stream') return handleStream(url, req, res);
   try {
@@ -1727,7 +1805,26 @@ async function handleApi(url, req, res) {
     if (url.pathname === '/api/yahoo/chart') {
       const symbol = p.get('symbol');
       if (!symbol) return sendJson(res, 400, { error: 'symbol required' });
-      return sendJson(res, 200, await yahooChart(symbol, p.get('tf') || '1D', p.get('live') === '1', p.get('prepost') === '1', p.get('overnight') === '1'));
+      return sendJson(res, 200, await yahooChart(symbol, p.get('tf') || '1D', p.get('live') === '1', p.get('prepost') === '1', p.get('overnight') === '1', trustedRequest(req)));
+    }
+    // Vietnamese instruments and indices (lib/vci.mjs). Ticker case matters for the indices.
+    if (url.pathname === '/api/vci/chart') {
+      const symbol = (p.get('symbol') || '').trim();
+      if (!VCI_TICKER.test(symbol)) return sendJson(res, 400, { error: 'bad symbol' });
+      const tf = p.get('tf') || '1D';
+      const payload = await vciChart(symbol, tf, Number(p.get('to')), Number(p.get('count')));
+      return sendJson(res, 200, {
+        symbol, tf, meta: vciMeta(symbol),
+        bars: vciBars(payload, { daily: tf === '1D', tzOffset: VCI_TZ_OFFSET }),
+      });
+    }
+    if (url.pathname === '/api/vci/list') return sendJson(res, 200, await vciSymbols());
+    if (url.pathname === '/api/bitstamp/ticker') return sendJson(res, 200, await bitstampTicker());
+    if (url.pathname === '/api/vci/quotes') {
+      const symbols = (p.get('symbols') || '').split(',').map((s) => s.trim()).filter(Boolean);
+      if (!symbols.length) return sendJson(res, 400, { error: 'symbols required' });
+      if (symbols.length > 4000 || symbols.some((s) => !VCI_TICKER.test(s))) return sendJson(res, 400, { error: 'bad symbols' });
+      return sendJson(res, 200, await vciBoard(symbols));
     }
     if (url.pathname === '/api/yahoo/quotes') {
       const symbols = (p.get('symbols') || '').split(',').map((s) => s.trim()).filter(Boolean).slice(0, 200);
@@ -1905,6 +2002,11 @@ async function routeRequest(req, res) {
   try { url = new URL(req.url, `http://${req.headers.host || 'localhost'}`); } catch { return sendJson(res, 400, { error: 'Bad request' }); }
   const historyPost = req.method === 'POST' && url.pathname.startsWith('/api/history/');
   if (req.method !== 'GET' && !historyPost) { res.writeHead(405); return res.end(); }
+  // A user script's import('/api/...') loads as a script (the worker's CSP allows this server's files).
+  // The API answers fetches only; Sec-Fetch-Dest is set by the browser and a page can't change it.
+  if (url.pathname.startsWith('/api/') && /^(script|worker|sharedworker|serviceworker)$/.test(req.headers['sec-fetch-dest'] || '')) {
+    return sendJson(res, 403, { error: 'Forbidden' });
+  }
   if (url.pathname.startsWith('/api/')) return handleApi(url, req, res);
 
   let rel;

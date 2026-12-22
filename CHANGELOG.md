@@ -4,6 +4,12 @@ All notable Terminal 930 changes are recorded here.
 
 Terminal 930 uses semantic versioning for its own releases. Wickline upstream versions are tracked separately in [UPSTREAM.md](UPSTREAM.md).
 
+## 1.0.2 — 2026-12-22
+
+- Integrated Wickline 0.1.28, including Nasdaq market-list and news fixes using Electron Chromium networking, security fixes, Volume Profile indicators, setup import/export and search improvements.
+- Preserve the latest or historical right edge when changing chart timeframes, including during an early historical page prepend.
+- Retain Terminal 930 replay, trading, cache, branding and release configuration; setup imports preserve local trading-risk preferences.
+
 ## 1.0.1 — 2026-12-15
 
 - Added the Terminal 930 application icon and consistent desktop window branding.

@@ -845,6 +845,44 @@ export function vwapBands(bars, mult = 1) {
 // ---------------------------------------------------------------------------
 
 const P = (key, label, def, min = 1, max = 1000, step = 1) => ({ key, label, def, min, max, step });
+/** Checkbox / colour-swatches in the settings dialog. `noLegend`: kept out of the legend's value list. */
+const BOOL = (key, label, def = true, group, inline) => ({ key, label, def, type: 'bool', noLegend: true, group, inline });
+const COL = (key, label, def, group, inline) => ({ key, label, def, type: 'color', noLegend: true, group, inline });
+/**
+ * Settings shared by the two volume-profile layers, mirroring the fixed-range drawing's panel
+ * (vp-panel.js): placement, row layout (rows or ticks per row), distribution, level lines with
+ * their colours, row colours and the histogram box. Defaults are VP_DEFAULTS' there, except the
+ * profile's own rows/width/value-area, which these indicators already shipped with. Level labels
+ * default on for the visible-range profile (one profile, room to read values) and off for the
+ * session one (a profile per period tiles the chart — the dashed levels alone read cleaner).
+ */
+const vpParams = (withPeriod, placement, labelsDef = true) => {
+  // Sections in the settings dialog (the renderer's `group` mechanism): one page, with the
+  // fields grouped into headed cards instead of one long flat list of twenty fields.
+  const SESSION = t('ind.p.grpSession'), PROFILE = t('ind.p.grpProfile'), LEVELS = t('ind.p.grpLevels'), COLORS = t('ind.p.grpColors');
+  return [
+  ...(withPeriod ? [
+    { key: 'period', label: t('ind.p.session'), def: 'daily', type: 'select', group: SESSION, options: ['daily', 'weekly', 'month', 'targeted', 'wide', 'us', 'eu', 'asia', 'custom'], optionLabels: { daily: t('ind.p.daily'), weekly: t('ind.p.weekly'), month: t('ind.p.month'), targeted: t('ind.p.targeted'), wide: t('ind.p.wide'), us: t('ind.p.us'), eu: t('ind.p.eu'), asia: t('ind.p.asia'), custom: t('ind.p.custom') }, aliases: { session: 'daily', week: 'weekly' }, optionHints: { daily: t('ind.p.dailyHint'), weekly: t('ind.p.weeklyHint'), month: t('ind.p.monthHint'), targeted: t('ind.p.targetedHint'), wide: t('ind.p.wideHint'), us: t('ind.p.usHint'), eu: t('ind.p.euHint'), asia: t('ind.p.asiaHint'), custom: t('ind.p.customHint') } },
+    { ...P('customLen', t('ind.p.customLen'), 4, 1, 10000), noLegend: true, group: SESSION, when: { key: 'period', value: 'custom' } },
+    { key: 'customUnit', label: t('ind.p.customUnit'), def: 'days', type: 'select', noLegend: true, group: SESSION, when: { key: 'period', value: 'custom' }, options: ['hours', 'days'], optionLabels: { hours: t('ind.p.hours'), days: t('ind.p.days') }, optionHints: { hours: t('ind.p.hoursHint'), days: t('ind.p.daysHint') } },
+  ] : []),
+  { key: 'placement', label: t('vp.placement'), def: placement, type: 'select', noLegend: true, group: PROFILE, options: ['right', 'left'], optionLabels: { right: t('vp.right'), left: t('vp.left') }, optionHints: { right: t('ind.p.rightHint'), left: t('ind.p.leftHint') } },
+  { key: 'rowMode', label: t('vp.rowLayout'), def: 'rows', type: 'select', noLegend: true, group: PROFILE, options: ['rows', 'ticks'], optionLabels: { rows: t('vp.numberOfRows'), ticks: t('vp.ticksPerRow') }, optionHints: { rows: t('ind.p.rowsHint'), ticks: t('ind.p.ticksHint') } },
+  { ...P('rows', t('vp.numberOfRows'), 24, 1, 500), group: PROFILE },
+  { ...P('ticks', t('vp.ticksPerRow'), 1, 1, 500), noLegend: true, group: PROFILE },
+  { ...P('width', t('ind.p.width'), 30, 5, 90), group: PROFILE },
+  { ...P('va', t('ind.p.va'), 70, 1, 100), group: PROFILE },
+  { key: 'volume', label: t('ind.p.volume'), def: 'updown', type: 'select', group: PROFILE, options: ['updown', 'total'], optionLabels: { updown: t('ind.p.updown'), total: t('ind.p.total') }, optionHints: { updown: t('ind.p.updownHint'), total: t('ind.p.totalHint') } },
+  { key: 'distribution', label: t('vp.distribution'), def: 'uniform', type: 'select', noLegend: true, group: PROFILE, options: ['uniform', 'normal'], optionLabels: { uniform: t('vp.uniform'), normal: t('vp.normal') }, optionHints: { uniform: t('ind.p.uniformHint'), normal: t('ind.p.normalHint') } },
+  BOOL('labels', t('ind.p.showLabels'), labelsDef, LEVELS),
+  BOOL('poc', t('draw.vp.poc'), true, LEVELS, 'poc'), COL('pocColor', t('vp.pocColor'), '#4FA3F7', LEVELS, 'poc'),
+  BOOL('vah', t('draw.vp.vah'), true, LEVELS, 'vah'), COL('vahColor', t('vp.vahColor'), '#26A69A', LEVELS, 'vah'),
+  BOOL('val', t('draw.vp.val'), true, LEVELS, 'val'), COL('valColor', t('vp.valColor'), '#EF5350', LEVELS, 'val'),
+  COL('up', t('vp.upVolume'), '#34B886', COLORS), COL('down', t('vp.downVolume'), '#EC5246', COLORS),
+  COL('vaUp', t('vp.vaUp'), '#26A69A', COLORS), COL('vaDown', t('vp.vaDown'), '#EF5350', COLORS),
+  BOOL('showBox', t('ind.p.showBox'), false, COLORS, 'box'), COL('box', t('vp.box'), '#8E8A82', COLORS, 'box'),
+  ];
+};
 /** What the source options show (their values stay the ids above; hl2, hlc3 and ohlc4 show as they are). */
 const SOURCE_LABELS = { close: t('ind.src.close'), open: t('ind.src.open'), high: t('ind.src.high'), low: t('ind.src.low') };
 const SRC = (def = 'close') => ({ key: 'source', label: t('ind.p.source'), def, type: 'select', options: SOURCES, optionLabels: SOURCE_LABELS });
@@ -1779,6 +1817,24 @@ export const INDICATORS = {
     plots: [{ key: 'rvi', title: 'RVI', color: '#7E57C2' }],
     calc: (bars, p) => ({ rvi: rvi(source(bars, p.source), p.length, p.smooth) }),
   },
+
+  // --- Volume profile (the canvas layer is volume-profile-layer.js, wired in chart-view) -----
+  vpvr: {
+    name: t('ind.vpvr.name'), short: 'VPVR', description: t('ind.vpvr.desc'), category: 'Volume', overlay: true,
+    params: vpParams(false, 'right'),
+    vpLayer: { mode: 'visible' },
+    // No plots of its own: one invisible anchor series carries the layer and the legend row.
+    // editable false: the settings dialog would otherwise offer a colour for this invisible plot.
+    plots: [{ key: 'anchor', type: 'dots', editable: false }],
+    calc: (bars) => ({ anchor: bars.map(() => NaN) }),
+  },
+  vps: {
+    name: t('ind.vps.name'), short: 'VP', description: t('ind.vps.desc'), category: 'Volume', overlay: true,
+    params: vpParams(true, 'left', false),
+    vpLayer: { mode: 'period' },
+    plots: [{ key: 'anchor', type: 'dots', editable: false }],
+    calc: (bars) => ({ anchor: bars.map(() => NaN) }),
+  },
 };
 
 export function defaultParams(type, defs = INDICATORS) {
@@ -1788,7 +1844,7 @@ export function defaultParams(type, defs = INDICATORS) {
 }
 
 export function indicatorLabel(def, inst) {
-  const vals = (def.params || []).map((p) => inst.params?.[p.key] ?? p.def);
+  const vals = (def.params || []).filter((p) => !p.noLegend).map((p) => inst.params?.[p.key] ?? p.def);
   return vals.length ? `${def.short} ${vals.join(' ')}` : def.short;
 }
 

@@ -3,7 +3,7 @@
 <head>
   <meta charset="utf-8">
   <!-- The same policy as server.mjs (PAGE_CSP), for a static copy of the site. Its connect-src also allows any https: server and a local one (Settings → Advanced: Server URL). -->
-  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self'; worker-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; connect-src 'self' https: http://localhost:* http://127.0.0.1:* wss://data-stream.binance.vision wss://stream.binance.com:9443 wss://fstream.binance.com wss://ws-feed.exchange.coinbase.com wss://stream.bybit.com wss://stream.bytick.com wss://ws.okx.com:8443 wss://streamer.finance.yahoo.com; object-src 'none'; base-uri 'none'; form-action 'self'">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self'; worker-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; connect-src 'self' https: http://localhost:* http://127.0.0.1:* wss://data-stream.binance.vision wss://stream.binance.com:9443 wss://fstream.binance.com wss://ws-feed.exchange.coinbase.com wss://stream.bybit.com wss://stream.bytick.com wss://ws.okx.com:8443 wss://ws.bitstamp.net wss://streamer.finance.yahoo.com; object-src 'none'; base-uri 'none'; form-action 'self'">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>Terminal 930</title>
   <meta name="description" content="Terminal 930: open-source trading and market-replay terminal with charts, screeners, simulated trading, multi-chart workflows, options, news, indicators and backtesting.">
@@ -268,7 +268,7 @@
           </button>
         </div>
       </div>
-      <div class="wl-cols"><span data-i18n="common.symbol">Symbol</span><span data-i18n="common.last">Last</span><button id="wl-sort" class="wl-col-sort" title="Sort by % change: high to low, low to high, your own order" data-i18n-title="wl.sort.tip"><span data-i18n="common.changePct">Chg%</span><i class="wl-sort-arrow" aria-hidden="true"></i></button></div>
+      <div class="wl-cols wl-cols-abs"><span data-i18n="common.symbol">Symbol</span><span data-i18n="common.last">Last</span><button id="wl-sort-abs" class="wl-col-sort" title="Sort by change: high to low, low to high, your own order" data-i18n-title="wl.abs.tip"><span data-i18n="wl.abs">Chg</span><i class="wl-sort-arrow" aria-hidden="true"></i></button><button id="wl-sort" class="wl-col-sort" title="Sort by % change: high to low, low to high, your own order" data-i18n-title="wl.sort.tip"><span data-i18n="common.changePct">Chg%</span><i class="wl-sort-arrow" aria-hidden="true"></i></button></div>
       <div id="wl-rows" class="wl-rows" tabindex="-1"></div>
     </section>
     <section class="side-panel" data-panel="markets" hidden>
@@ -323,6 +323,13 @@
       <div class="search-box">
         <svg viewBox="0 0 24 24" width="18" height="18" aria-hidden="true"><circle cx="11" cy="11" r="6.5" fill="none" stroke="currentColor" stroke-width="2"/><path d="M16 16l4.5 4.5" stroke="currentColor" stroke-width="2" stroke-linecap="round"/></svg>
         <input id="search-input" placeholder="BTC, AAPL, EURUSD, gold, DAX, Toyota…" data-i18n-placeholder="app.search.ph" autocomplete="off" spellcheck="false">
+      </div>
+      <div class="search-filters">
+        <div class="chip-row" id="search-chips" role="group" data-i18n-aria-label="app.search.title"></div>
+        <div class="venue">
+          <svg viewBox="0 0 24 24" width="14" height="14" aria-hidden="true"><path d="M3 5h18l-7 8v5l-4 2v-7L3 5z" fill="none" stroke="currentColor" stroke-width="2" stroke-linejoin="round"/></svg>
+          <select id="search-venue" class="select" data-i18n-aria-label="search.venue.label"></select>
+        </div>
       </div>
       <div id="search-results" class="search-results"></div>
       <div class="search-foot" data-i18n="app.search.foot">Any stock, ETF, fund, index, forex pair, future or bond yield worldwide (Yahoo Finance), plus every crypto pair on Binance, Binance Futures and Coinbase</div>
@@ -487,6 +494,10 @@
           <p class="form-note" data-i18n-html="app.set.serverNote">Anyone can run the optional server (<code>npm start</code>) for keyless Yahoo data, screeners and live US lists.
             Leave this empty to use the server of the site you're on, if it has one.</p>
         </details>
+        <!-- Every setup in one file, to move to another computer (js/setups.js). -->
+        <div class="set-sec" data-i18n="app.set.setupsTitle">Your setups</div>
+        <p class="form-note" data-i18n="app.set.setupsNote">Layouts, watchlists, drawings, indicators, scripts and settings in one file. Import it on another computer, or keep it in a synced folder. API keys and server settings stay here.</p>
+        <p class="form-note set-setups-row"><button type="button" id="set-export" class="btn-ghost" data-i18n="app.set.setupsExport">Export setups</button><button type="button" id="set-import" class="btn-ghost" data-i18n="app.set.setupsImport">Import setups</button><input type="file" id="set-import-file" accept=".json,application/json" hidden></p>
         <p id="set-status" class="form-note set-status"></p>
         <div class="pop-actions"><button type="button" id="set-test" class="btn-ghost" data-i18n="app.set.testKey" hidden>Test key</button><button type="submit" class="btn-primary" data-i18n="common.save">Save</button></div>
       </form>

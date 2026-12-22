@@ -3,13 +3,14 @@
 //  BINANCEF  crypto perpetuals    — Binance USDⓈ-M futures, same as above
 //  COINBASE  crypto spot (USD)    — direct from the browser; every trade over WebSocket
 //  BYBIT, BYBITF, OKX, OKXF  Bybit and OKX spot and perpetuals — see crypto-exchanges.js
+//  BITSTAMP  Bitstamp spot (BTC/USD back to 2011), see crypto-exchanges.js
 //  YAHOO     stocks, ETFs, funds, indices, forex, futures, bonds — Yahoo through the optional
 //            server, or Twelve Data (visitor's free key) + Yahoo's live stream on a static site
 //  CRYPTOCAP crypto market cap and dominance (TOTAL, BTC.D…), daily, from CoinMarketCap through
 //            the server — see cryptocap.js
 //  FORMULA   a formula of other symbols (GC=F/SI=F), computed from their feeds — see formula.js
 
-import { apiUrl, dataMode } from './env.js';
+import { apiUrl, dataMode, settings } from './env.js';
 import { historyReady, cryptoOlder, cryptoWindow, yahooOlder, prefetchHistory, prefetchReplayHistory } from './history.js';
 import { YahooDirectStream } from './yahoo-direct.js';
 import { tdBars, tdSearch, tdQuotes } from './twelvedata.js';
@@ -18,6 +19,7 @@ import { t } from './i18n.js';
 import { tfById, basePlan, aggregateUtc, groupBars, utcBucket, sessionStart, overnightStart, multiBase, multiKey, groupMulti, skipsWeekends, replayWindowBars } from './timeframes.js';
 import { EXCHANGE_SOURCES, isExchangeSource, ExchangeFeed, exchangeMarket, exchangeList, streamExchangeQuotes } from './crypto-exchanges.js';
 import { CryptocapFeed, streamCryptocapQuotes } from './cryptocap.js';
+import { VciFeed, searchVci, vciUniverse, streamVciQuotes } from './vci.js';
 import { isFormula, formulaOf, formulaLabel, formulaQuote } from './formula.js';
 import { FormulaFeed } from './formula-feed.js';
 
@@ -31,6 +33,7 @@ export const SOURCES = {
   COINBASE: { name: 'Coinbase', crypto: true },
   ...EXCHANGE_SOURCES,
   CRYPTOCAP: { name: 'CoinMarketCap', crypto: false },
+  VCI: { name: 'Vietcap', crypto: false },
   YAHOO: { name: 'Yahoo Finance', crypto: false },
   FORMULA: { get name() { return t('formula.source'); }, crypto: false }, // follows the UI language
 };
@@ -63,8 +66,8 @@ function decimalsFromTick(tick) {
   return dot < 0 ? 0 : s.length - dot - 1;
 }
 
-async function getJson(url) {
-  const r = await fetch(url);
+async function getJson(url, init) {
+  const r = await fetch(url, init);
   const body = await r.json().catch(() => null);
   if (!r.ok) {
     const err = new Error(body?.error || body?.msg || body?.message || `HTTP ${r.status}`);
@@ -701,6 +704,13 @@ class YahooFeed {
     return apiUrl(`api/yahoo/chart?${p}`);
   }
 
+  // X-Wickline marks the chart request as this page's own (server.mjs trustedRequest): only then the server adds
+  // the overnight bars, which may download from Alpaca with the user's key. Not to another server (apiBase):
+  // a custom header there needs a CORS preflight, which the server refuses.
+  chartInit() {
+    return settings.apiBase.trim() ? undefined : { headers: { 'X-Wickline': '1' } };
+  }
+
   async loadInitial() {
     this.server = (await dataMode()) === 'server';
     // Twelve Data history (static site) is regular-session only, so extended-hours candles
@@ -730,7 +740,7 @@ class YahooFeed {
       res = { bars: r.bars || [], meta: r.meta || {}, more: r.more ?? false };
     } else if (this.server) {
       this.initialCacheKey = yahooInitialKey(this);
-      const initial = await yahooInitialLoad(this.initialCacheKey, () => getJson(this.url(false)));
+      const initial = await yahooInitialLoad(this.initialCacheKey, () => getJson(this.url(false), this.chartInit()));
       res = initial.data;
       this.cachedInitial = initial.cached;
     } else {
@@ -853,7 +863,7 @@ class YahooFeed {
       if (this.closed) return;
       try {
         if (this.server) {
-          const res = await getJson(this.url(true));
+          const res = await getJson(this.url(true), this.chartInit());
           if (this.closed) return;
           yahooInitialRefresh(this.initialCacheKey, res);
           if (!streaming) status('polling');
@@ -1014,6 +1024,7 @@ export function createFeed(symbol, tf, opts = {}) {
   if (source === 'COINBASE') return new CoinbaseFeed(ticker, tf);
   if (isExchangeSource(source)) return new ExchangeFeed(source, ticker, tf);
   if (source === 'CRYPTOCAP') return new CryptocapFeed(ticker, tf);
+  if (source === 'VCI') return new VciFeed(ticker, tf);
   return new YahooFeed(ticker, tf, opts);
 }
 
@@ -1115,7 +1126,7 @@ export async function searchYahoo(query) {
 
 /**
  * Every instrument of a market, with last price and change:
- *  us-stocks (all US-listed stocks), us-etfs, binance, binancef, coinbase, bybit, bybitf, okx, okxf.
+ *  us-stocks (all US-listed stocks), us-etfs, binance, binancef, coinbase, bybit, bybitf, okx, okxf, bitstamp.
  * Returns [{ full, ticker, name, price, change, rank, sector }]; rank = popularity (higher first).
  */
 export async function loadUniverse(id) {
@@ -1162,13 +1173,15 @@ export async function loadUniverse(id) {
         };
       });
     }
-    case 'bybit': case 'bybitf': case 'okx': case 'okxf': {
+    case 'bybit': case 'bybitf': case 'okx': case 'okxf': case 'bitstamp': {
       const src = id.toUpperCase();
       return (await exchangeMarket(src)).map((r) => ({
         full: `${src}:${r.ticker}`, ticker: r.ticker + (SOURCES[src].suffix || ''), name: pairName(src, r.base, r.quote),
         price: r.price, change: r.change, rank: r.rank, sector: r.quote || t('feed.otherSector'),
       }));
     }
+    case 'vietnam':
+      return vciUniverse();
     default:
       throw new Error(`Unknown market ${id}`);
   }
@@ -1247,7 +1260,9 @@ export class QuoteStream {
     if (by.COINBASE) this.startCoinbase(by.COINBASE, gen);
     for (const src of Object.keys(EXCHANGE_SOURCES)) if (by[src]) streamExchangeQuotes(this, src, by[src], gen);
     if (by.CRYPTOCAP) streamCryptocapQuotes(this, by.CRYPTOCAP, gen);
-    const yahoo = Object.entries(by).filter(([k]) => !SOURCES[k]?.crypto && k !== 'CRYPTOCAP').flatMap(([, v]) => v);
+    if (by.VCI) streamVciQuotes(this, by.VCI, gen);
+    // VCI quotes come from its own price board above, so its symbols are not sent to Yahoo.
+    const yahoo = Object.entries(by).filter(([k]) => !SOURCES[k]?.crypto && k !== 'CRYPTOCAP' && k !== 'VCI').flatMap(([, v]) => v);
     if (yahoo.length) this.startYahoo(yahoo, gen);
   }
 

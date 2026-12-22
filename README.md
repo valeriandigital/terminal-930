@@ -16,6 +16,8 @@ It is based on [Wickline](https://github.com/keptaduona/wickline), with Terminal
 
 Terminal 930 also retains Wickline's charting, drawing tools, alerts, JavaScript indicators/strategies, watchlists, options, news, heatmaps and multi-market data support.
 
+New in the Wickline 0.1.28 integration: repaired Nasdaq market lists, session and visible-range volume profiles, setup import/export, search filters, and Bitstamp/Vietcap data.
+
 ## Download
 
 Desktop builds for **Windows, macOS and Linux** are published in [GitHub Releases](../../releases/latest).

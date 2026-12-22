@@ -1,14 +1,17 @@
-// A live-updating list of symbols with last price and change (used by the watchlist and Markets).
+// A live-updating list of symbols with last price, change and % change (the watchlist's rows).
 // The watchlist's version also has sections (named groups that collapse) and drag-to-reorder.
 
 import { QuoteStream, displayTicker, sourceName } from './datafeed.js';
 import { esc, formatNumber, smartDecimals, fixed } from './util.js';
 import { t } from './i18n.js';
-import { sortedOrder, sectionOf } from './watchlist.js';
+import { sortedOrder, sectionOf, absChange, changeText, sortValue } from './watchlist.js';
 
 const ICON_STAR = '<svg viewBox="0 0 24 24" width="15" height="15"><path d="M12 3.5l2.6 5.3 5.8.8-4.2 4.1 1 5.8L12 16.8l-5.2 2.7 1-5.8-4.2-4.1 5.8-.8z" fill="currentColor"/></svg>';
 const ICON_ARROW = '<svg viewBox="0 0 24 24" width="12" height="12"><path d="M6 9l6 6 6-6" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"/></svg>';
 const DRAG_START = 5; // pixels the pointer moves before a press becomes a drag
+// Longer texts than these get the smaller font (.wl-tight) to fit the 62px Change and 52px % columns.
+const TIGHT_ABS = 10; // "-12,345.67" fits; a small coin's "-0.00000056" doesn't
+const TIGHT_PCT = 7; // "+12.34%" fits; "+123.45%" doesn't
 
 export class QuoteList {
   /**
@@ -22,7 +25,8 @@ export class QuoteList {
     this.opts = opts;
     this.items = [];
     this.active = null;
-    this.sort = null; // 'desc' | 'asc': shown by % change (the items keep their own order)
+    this.sort = null; // 'desc' | 'asc': shown sorted by sortBy (the items keep their own order)
+    this.sortBy = 'pct'; // 'pct': % change, 'abs': change
     this.quotes = new Map();
     this.stream = new QuoteStream((full, q) => this.onQuote(full, q), { useCredits: !!opts.useCredits });
     el.addEventListener('click', (e) => {
@@ -66,9 +70,13 @@ export class QuoteList {
     this.el.querySelectorAll('.wl-row').forEach((r) => r.classList.toggle('active', r.dataset.sym === full));
   }
 
-  /** Shows the rows sorted by % change ('desc', 'asc') or in their own order (null). Dragging waits for the own order. */
-  setSort(mode) {
+  /**
+   * Shows the rows sorted ('desc', 'asc') by % change (by 'pct') or by change (by 'abs'), or in
+   * their own order (null). Dragging waits for the own order.
+   */
+  setSort(mode, by = 'pct') {
     this.sort = mode === 'desc' || mode === 'asc' ? mode : null;
+    this.sortBy = by === 'abs' ? 'abs' : 'pct';
     this.el.classList.toggle('wl-sorted', !!this.sort);
     this.render();
   }
@@ -104,7 +112,7 @@ export class QuoteList {
     const scroll = this.el.scrollTop;
     let hidden = false; // inside a collapsed section
     const entries = this.items.map((it) => (it.section != null ? sectionOf(it.section) : it.full));
-    const order = sortedOrder(entries, (full) => this.quotes.get(full)?.change, this.sort);
+    const order = sortedOrder(entries, (full) => sortValue(this.quotes.get(full), this.sortBy), this.sort);
     this.el.innerHTML = order.map((i) => [this.items[i], i]).map(([it, i]) => {
       if (it.section != null) {
         hidden = !!it.collapsed;
@@ -119,6 +127,7 @@ export class QuoteList {
         ${this.opts.onMove ? '<span class="wl-grip" aria-hidden="true"></span>' : ''}
         <span class="wl-sym"><b>${esc(displayTicker(it.full))}</b><small>${esc(it.name || sourceName(it.full))}</small></span>
         <span class="wl-price">—</span>
+        <span class="wl-abs">—</span>
         <span class="wl-chg">—</span>
         ${onRemove ? `<button class="wl-del" title="${t('common.remove')}" aria-label="${t('common.remove')}">×</button>` : ''}
         ${onStar ? `<button class="wl-star" title="${t('mk.watchToggleTitle')}" aria-label="${t('mk.watchToggleAria')}">${ICON_STAR}</button>` : ''}
@@ -241,7 +250,7 @@ export class QuoteList {
     this.quotes.set(full, next);
     this.paint(full, next, prev && prev.price !== q.price ? (q.price > prev.price ? 'up' : 'down') : false);
     // Sorted: re-sort at most once a second, so rows don't jump on every trade.
-    if (this.sort && next.change !== prev?.change && !this.resortTimer) {
+    if (this.sort && sortValue(next, this.sortBy) !== sortValue(prev, this.sortBy) && !this.resortTimer) {
       this.resortTimer = setTimeout(() => { this.resortTimer = null; if (!this.el.querySelector('.wl-sec-input')) this.render(); }, 1000);
     }
   }
@@ -251,13 +260,19 @@ export class QuoteList {
     if (!row) return;
     const price = row.querySelector('.wl-price');
     const chg = row.querySelector('.wl-chg');
-    price.textContent = formatNumber(q.price, q.precision ?? smartDecimals(q.price));
+    const abs = row.querySelector('.wl-abs');
+    const decimals = q.precision ?? smartDecimals(q.price);
+    price.textContent = formatNumber(q.price, decimals);
+    // The change since the previous close, to the price's own decimals (forex 5, small coins 8).
+    const a = changeText(absChange(q), decimals, formatNumber);
+    abs.textContent = a.text;
+    abs.className = `wl-abs${a.dir ? ` ${a.dir}` : ''}${a.text.length > TIGHT_ABS ? ' wl-tight' : ''}`;
     if (q.change == null || !Number.isFinite(q.change)) {
       chg.textContent = '—';
       chg.className = 'wl-chg';
     } else {
       chg.textContent = `${q.change >= 0 ? '+' : ''}${fixed(q.change, 2)}%`;
-      chg.className = `wl-chg ${q.change >= 0 ? 'up' : 'down'}`;
+      chg.className = `wl-chg ${q.change >= 0 ? 'up' : 'down'}${chg.textContent.length > TIGHT_PCT ? ' wl-tight' : ''}`;
     }
     if (flash) {
       price.classList.remove('flash-up', 'flash-down');

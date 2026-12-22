@@ -119,6 +119,15 @@ await test('a badly encoded path is a 400, and the server keeps running', async 
   assert.equal((await get('/api/health')).status, 200);
 });
 
+await test('the API refuses loads as a script or worker (a user script\'s import())', async () => {
+  for (const dest of ['script', 'worker', 'sharedworker']) {
+    const r = await fetch(base + '/api/health', { headers: { 'Sec-Fetch-Dest': dest } });
+    assert.equal(r.status, 403, dest);
+  }
+  assert.equal((await fetch(base + '/api/health', { headers: { 'Sec-Fetch-Dest': 'empty' } })).status, 200);
+  assert.equal((await get('/js/script-worker.js')).status, 200, 'the page\'s own files still load');
+});
+
 await test('chart API wants a symbol', async () => {
   const r = await get('/api/yahoo/chart?tf=1D');
   assert.equal(r.status, 400);

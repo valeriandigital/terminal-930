@@ -109,7 +109,7 @@ console.log('every community script runs');
   const dir = new URL('../community/scripts/', import.meta.url);
   for (const f of readdirSync(dir).filter((x) => x.endsWith('.js'))) {
     const r = run(readFileSync(new URL(f, dir), 'utf8'), 600);
-    check(f, r.ok && (r.result.plots.length > 0 || r.result.markers.length > 0 || r.result.drawings.length > 0), r.error);
+    check(f, r.ok && (r.result.plots.length > 0 || r.result.markers.length > 0 || r.result.drawings?.length > 0), r.error); // some scripts only draw boxes and lines
   }
 }
 

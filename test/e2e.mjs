@@ -9,6 +9,8 @@ import { rmSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { startServer } from '../server.mjs';
 import { setupProxy } from '../desktop/proxy.mjs';
+import { fetchUsList } from '../lib/market-lists.mjs';
+import { siteFetch } from '../lib/chromium-fetch.mjs';
 import { startHttpProxy, startSocks5Proxy } from './proxy-servers.mjs';
 import { LANGUAGES } from '../public/js/i18n.js';
 
@@ -24,6 +26,7 @@ const CHARTS = [
   ['YAHOO:EURUSD=X', '15m'], ['YAHOO:GC=F', '1D'], ['YAHOO:SAP.DE', '1D'],
   ['BINANCE:BTCUSDT', '1m'], ['BINANCEF:ETHUSDT', '4h'], ['COINBASE:BTC-USD', '1D'],
   ['BYBIT:BTCUSDT', '15m'], ['BYBITF:SOLUSDT', '1h'], ['OKX:ETH-USDT', '4h'], ['OKXF:BTC-USDT', '1D'],
+  ['BITSTAMP:BTCUSD', '1D'],
   ['CRYPTOCAP:BTC.D', '1D'], ['CRYPTOCAP:TOTAL3', '1W'], ['YAHOO:USDJPY=X', '1D'],
 ];
 
@@ -122,11 +125,11 @@ app.whenReady().then(async () => {
       for (const i of v.state.indicators.slice(before)) v.removeIndicator(i.id);
       return { shown, hidden, back }; })()`);
     check('one eye hides all indicators and shows them again', hideAll.shown && hideAll.hidden && hideAll.back, JSON.stringify(hideAll));
-    // Bybit and OKX: in the symbol search and as whole markets.
+    // Bybit, OKX and Bitstamp: in the symbol search and as whole markets.
     const exch = await run(`import('./js/datafeed.js').then(async (m) => ({ search: [...new Set((await m.searchCrypto('SOL')).map((r) => r.full.split(':')[0]))],
-      markets: Object.fromEntries(await Promise.all(['bybit', 'bybitf', 'okx', 'okxf'].map(async (id) => [id, (await m.loadUniverse(id)).length]))) }))`);
-    check('symbol search finds Bybit and OKX spot and perpetuals', ['BYBIT', 'BYBITF', 'OKX', 'OKXF'].every((x) => exch.search.includes(x)), exch.search.join(','));
-    check('Markets can list all of Bybit and OKX', Object.values(exch.markets).every((n) => n > 100), JSON.stringify(exch.markets));
+      markets: Object.fromEntries(await Promise.all(['bybit', 'bybitf', 'okx', 'okxf', 'bitstamp'].map(async (id) => [id, (await m.loadUniverse(id)).length]))) }))`);
+    check('symbol search finds Bybit and OKX spot and perpetuals and Bitstamp', ['BYBIT', 'BYBITF', 'OKX', 'OKXF', 'BITSTAMP'].every((x) => exch.search.includes(x)), exch.search.join(','));
+    check('Markets can list all of Bybit, OKX and Bitstamp', Object.values(exch.markets).every((n) => n > 100), JSON.stringify(exch.markets));
     // Yahoo's 1-minute forex bars are one price each: they start at the previous close, so they're candles, not dashes.
     await open('YAHOO:EURUSD=X', '1m');
     // (A minute where Yahoo repeats the previous price stays flat: nothing moved; so does one after a gap.)
@@ -535,6 +538,28 @@ app.whenReady().then(async () => {
     await run(`(() => { const i = document.querySelector('#search-input'); i.value = ''; i.dispatchEvent(new Event('input')); })()`);
     const capSection = await run(`[...document.querySelectorAll('#search-results .sr-section')].map((x) => x.textContent)`);
     check('the empty search lists crypto market cap & dominance in a section of its own', capSection.includes('Crypto market cap & dominance'), JSON.stringify(capSection));
+    // Filter chips and the venue menu (#74): a chip with an empty search browses that class's
+    // Markets lists, filters apply to typed searches, and every opening starts on All.
+    await run(`document.querySelector('#search-chips [data-asset="indices"]').click()`);
+    await wait(300);
+    const idx = await run(`({ head: document.querySelector('#search-results .sr-section')?.textContent, t: [...document.querySelectorAll('#search-results .sr-ticker')].map((x) => x.textContent) })`);
+    check('the Indices chip lists world and Vietnam indices', idx.head === 'Indices' && idx.t.includes('^GSPC') && idx.t.includes('VNINDEX') && !idx.t.includes('AAPL'), `${idx.head}, ${idx.t.length} rows`);
+    await run(`document.querySelector('#search-chips [data-asset="crypto"]').click()`);
+    await search('BTC');
+    // Yahoo's BTC-USD is crypto too, so the chip drops the stock and fund rows, not a venue.
+    const cryptoOnly = await run(`[...document.querySelectorAll('#search-results .sr-row')].map((r) => ({ src: r.querySelector('.sr-badge')?.textContent, type: r.querySelector('.sr-type')?.textContent || '' }))`);
+    check('the Crypto chip keeps only crypto rows', cryptoOnly.some((r) => r.src === 'Binance') && !cryptoOnly.some((r) => /equity|stock|etf|fund/i.test(r.type)), [...new Set(cryptoOnly.map((r) => `${r.src} ${r.type}`))].join(', '));
+    await run(`document.querySelector('#search-chips [data-asset="all"]').click()`);
+    await run(`(() => { const s = document.querySelector('#search-venue'); s.value = 'BINANCE'; s.dispatchEvent(new Event('change')); })()`);
+    await wait(500);
+    const binOnly = await run(`[...document.querySelectorAll('#search-results .sr-badge')].map((b) => b.textContent)`);
+    check('the venue menu keeps one data source', binOnly.length > 0 && binOnly.every((s) => s === 'Binance'), [...new Set(binOnly)].join(', '));
+    check('the venue menu has no Formula entry', !(await run(`[...document.querySelectorAll('#search-venue option')].some((o) => o.value === 'FORMULA')`)));
+    await run(`document.querySelector('#search-modal .close').click()`);
+    await run(`document.querySelector('#symbol-btn').click()`);
+    await wait(300);
+    const reset = await run(`({ chip: document.querySelector('#search-chips .on')?.dataset.asset, venue: document.querySelector('#search-venue').value })`);
+    check('every search opens on All chips and All venues', reset.chip === 'all' && reset.venue === 'all', JSON.stringify(reset));
     await run(`document.querySelector('#search-modal .close').click()`);
 
     // 10b. Downloaded history: older crypto bars from Binance's archive, a replay far back from a window
@@ -582,6 +607,21 @@ app.whenReady().then(async () => {
     for (let i = 0; i < 60; i++) { await wait(500); if (await run(`!!document.querySelector('.nw-row') && !!document.querySelector('.nw-table')`)) break; }
     const nw = await run(`({ rows: document.querySelectorAll('.nw-row').length, hot: document.querySelectorAll('.nw-row.hot').length,
       chips: document.querySelectorAll('.nw-list .nw-tk').length, days: document.querySelectorAll('.nw-cal .nw-day').length })`);
+    // Asked twice, the second time with the first answer's tags, like the server does every minute.
+    // With a browser's name, also like the server: Nasdaq refuses Electron's own.
+    const asBrowser = { 'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/130.0 Safari/537.36' };
+    const feedUrl = 'https://www.nasdaq.com/feed/rssoutbound?category=Markets';
+    const feed = await (async () => {
+      const r1 = await siteFetch(feedUrl, { headers: asBrowser, signal: AbortSignal.timeout(8000) });
+      const items = ((await r1.text()).match(/<item>/g) || []).length;
+      const tags = { 'If-None-Match': r1.headers.get('etag'), 'If-Modified-Since': r1.headers.get('last-modified') };
+      const r2 = await siteFetch(feedUrl, { headers: { ...asBrowser, ...Object.fromEntries(Object.entries(tags).filter(([, v]) => v)) }, signal: AbortSignal.timeout(8000) });
+      return { items, first: r1.status, second: r2.status };
+    })().catch((e) => ({ error: e.message }));
+    check("Nasdaq's news feed answers inside the app, also when asked again", feed.items > 0 && [200, 304].includes(feed.second), JSON.stringify(feed));
+    const others = await Promise.all(['https://japantoday.com/category/business/feed', 'https://www.rba.gov.au/rss/rss-cb-media-releases.xml']
+      .map((u) => siteFetch(u, { headers: asBrowser, signal: AbortSignal.timeout(8000) }).then((r) => r.status, (e) => e.message)));
+    check('...and so do Japan Today and the Reserve Bank of Australia', others.every((x) => x === 200), others.join(', '));
     check('news shows ranked headlines, the hottest flagged', nw.rows > 20 && nw.hot > 0 && nw.hot <= 10, JSON.stringify(nw));
     check('headlines are tagged with tickers', nw.chips > 5, `${nw.chips} chips`);
     check('the economic calendar is grouped by day', nw.days > 0, `${nw.days} days`);
@@ -633,11 +673,12 @@ app.whenReady().then(async () => {
     check('Replay asks where to start', await run(`!(${activeChart}).q('.rp-banner').hidden`));
     await run(`(${activeChart}).q('[data-rp="random"]').click()`);
     await wait(600);
-    const rp = await run(`(() => { const v = ${activeChart}; return v.replay && { n: v.bars.length, all: v.replay.all.length, status: document.querySelector('#status-text').textContent, title: document.title }; })()`);
+    const rp = await run(`(() => { const v = ${activeChart}; return v.replay && { n: v.bars.length, all: v.replay.all.length, next: v.replay.all[v.replay.idx + 1]?.time, status: document.querySelector('#status-text').textContent, title: document.title }; })()`);
     check('a replay hides the candles after its start', !!rp && rp.n < rp.all && /^Replay/.test(rp.title), JSON.stringify(rp));
     await run(`document.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowRight', shiftKey: true, bubbles: true }))`);
     await wait(300);
-    check('Shift+→ shows the next candle', (await run(`(${activeChart}).bars.length`)) === rp?.n + 1);
+    // An older page can land meanwhile (it is prepended), so the check is the last candle, not the count.
+    check('Shift+→ shows the next candle', rp?.next != null && (await run(`(${activeChart}).bars.at(-1)?.time`)) === rp.next);
     await run(`document.querySelector('#tr-btn').click()`);
     await wait(400);
     const liveBefore = await run(`localStorage.getItem('wickline.paper')`);
@@ -923,10 +964,13 @@ app.whenReady().then(async () => {
         charts.push(r.error ? `${sym}: ${r.error}` : null);
         await wait(2500); // let the live streams connect
       }
+      // Nasdaq's lists go through Electron's net.fetch (lib/chromium-fetch.mjs), so they need a check of their own.
+      const etfs = await fetchUsList('us-etfs').then((r) => r.length, (e) => e.message);
       const seen = [...new Set(proxy.seen.slice(before))];
       const has = (re) => seen.some((h) => re.test(h));
       check(`charts load through ${label}`, charts.every((c) => !c), charts.filter(Boolean).join(' | '));
       check(`...the server's Yahoo requests and stream use it`, has(/^query[12]\.finance\.yahoo\.com:443$/) && has(/^streamer\.finance\.yahoo\.com:443$/), seen.join(' '));
+      check('...and so does the list of US ETFs from Nasdaq', etfs > 1000 && has(/^api\.nasdaq\.com:443$/), `${etfs} ETFs`);
       check(`...and so do the window's exchange requests and streams`, has(/^(data-api\.binance\.vision|api\.binance\.com):443$/)
         && has(/^(data-stream\.binance\.vision:443|stream\.binance\.com:9443)$/) && has(/^api\.exchange\.coinbase\.com:443$/)
         && has(/^ws-feed\.exchange\.coinbase\.com:443$/), seen.join(' '));

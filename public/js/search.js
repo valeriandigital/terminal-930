@@ -1,7 +1,11 @@
-import { searchCrypto, searchYahoo, warmSymbolLists, parseSymbol } from './datafeed.js';
+import { searchCrypto, searchYahoo, warmSymbolLists, parseSymbol, SOURCES, displayTicker } from './datafeed.js';
 import { isServerMode } from './env.js';
 import { CRYPTOCAP_IDS, cryptocapRow, searchCryptocap } from './cryptocap.js';
-import { $, esc } from './util.js';
+import { searchVci } from './vci.js';
+import { symbolsOf } from './watchlist.js';
+import { GROUP_ASSET, MARKET_GROUPS } from './markets.js';
+import { ASSET_FILTERS, filterRows } from './search-filter.js';
+import { $, esc, store } from './util.js';
 import { t, lang } from './i18n.js';
 import { mergeResults, parseSymbolList, pickMatch } from './symbol-list.js';
 import { detectFormula, formatFormula, resolveFormula, symbolAt, quoteSymbol } from './formula.js';
@@ -45,6 +49,42 @@ const POPULAR = [
   p('YAHOO:ES=F', 'ES=F', 'S&P 500 E-mini Futures', 'CME', 'Futures', 'futures'),
 ];
 
+// The curated Markets lists as search rows, so picking a chip with an empty search shows the whole
+// class instead of the handful of popular symbols. GROUP_ASSET (markets.js) says which chip a
+// group's rows belong to.
+const TYPE_OF_ASSET = { stocks: 'Stock', indices: 'Index', forex: 'Currency', futures: 'Futures', crypto: 'Crypto' };
+const MARKET_ROWS = (() => {
+  const seen = new Set();
+  const rows = [];
+  for (const g of MARKET_GROUPS) {
+    const asset = GROUP_ASSET[g.id];
+    if (!asset || !g.items) continue;
+    for (const it of g.items) {
+      if (seen.has(it.full)) continue;
+      seen.add(it.full);
+      rows.push({ full: it.full, ticker: displayTicker(it.full), name: it.name, exchange: '', type: TYPE_OF_ASSET[asset], category: asset });
+    }
+  }
+  return rows;
+})();
+// The empty search: the popular symbols and the curated lists, deduplicated (the popular ones first).
+const EMPTY_ROWS = (() => {
+  const seen = new Set();
+  return [...POPULAR, ...MARKET_ROWS].filter((r) => !seen.has(r.full) && seen.add(r.full));
+})();
+// What the curated lists already know about a symbol, for the watchlist rows (which carry no metadata).
+const KNOWN_ROWS = new Map(EMPTY_ROWS.map((r) => [r.full, r]));
+
+/** The shown watchlist's symbols. Several named lists live in storage (watchlists + watchlistActive); app.js owns them. */
+function activeWatchSymbols() {
+  const lists = store.get('watchlists', null);
+  // Until app.js has saved the migrated lists, the old key still holds the shown list.
+  if (!Array.isArray(lists)) return symbolsOf(store.get('watchlist', []));
+  const active = store.get('watchlistActive', null);
+  const shown = lists.find((l) => l.id === active) || lists[0];
+  return symbolsOf(shown?.list || []);
+}
+
 const TITLES = {
   open: t('search.title.open'), add: t('search.title.add'), compare: t('search.title.compare'), alert: t('search.title.alert'),
 };
@@ -71,7 +111,9 @@ function sourceOf(r) {
   if (src === 'COINBASE') return { key: 'coinbase', label: 'Coinbase' };
   if (src === 'BYBIT' || src === 'BYBITF') return { key: 'bybit', label: src === 'BYBIT' ? 'Bybit' : 'Bybit Futures' };
   if (src === 'OKX' || src === 'OKXF') return { key: 'okx', label: src === 'OKX' ? 'OKX' : 'OKX Futures' };
+  if (src === 'BITSTAMP') return { key: 'bitstamp', label: 'Bitstamp' };
   if (src === 'CRYPTOCAP') return { key: 'cmc', label: 'CoinMarketCap' };
+  if (src === 'VCI') return { key: 'vci', label: 'Vietcap' };
   return isServerMode() ? { key: 'yahoo', label: 'Yahoo' } : { key: 'twelvedata', label: 'Twelve Data' };
 }
 
@@ -95,10 +137,36 @@ export class SymbolSearch {
     this.mode = 'open';
     this.crypto = [];
     this.yahoo = [];
+    this.vci = [];
     this.rows = [];
     this.active = 0;
     this.seq = 0;
     this.yahooTimer = null;
+    // Asset chip and venue menu: every search starts on All, and the choice is not remembered
+    // (a remembered filter hides results and looks like the symbol is missing).
+    this.asset = 'all';
+    this.venue = 'all';
+    this.chips = $('#search-chips');
+    this.venueSel = $('#search-venue');
+    this.renderFilters();
+    this.chips.addEventListener('click', (e) => {
+      const b = e.target.closest('[data-asset]');
+      if (!b || b.dataset.asset === this.asset) return;
+      this.asset = b.dataset.asset;
+      // Toggle the chips in place: re-rendering the row would drop the focused button.
+      for (const chip of this.chips.querySelectorAll('[data-asset]')) {
+        const on = chip.dataset.asset === this.asset;
+        chip.classList.toggle('on', on);
+        chip.setAttribute('aria-pressed', String(on));
+      }
+      if (!this.listTokens) this.render(this.input.value.trim());
+      this.focusInput();
+    });
+    this.venueSel.addEventListener('change', () => {
+      this.venue = this.venueSel.value;
+      if (!this.listTokens) this.render(this.input.value.trim());
+      this.focusInput();
+    });
 
     this.input.addEventListener('input', () => this.query());
     // In a formula, moving the caret onto another symbol shows that symbol's results.
@@ -127,9 +195,42 @@ export class SymbolSearch {
 
   get isOpen() { return !this.el.hidden; }
 
+  /** Type right away after a filter on desktop; on touch, focusing would pop the keyboard. */
+  focusInput() {
+    if (matchMedia('(pointer: fine)').matches) this.input.focus();
+  }
+
+  /** Every search starts fresh: All chips, All venues. */
+  resetFilters() {
+    this.asset = 'all';
+    this.venue = 'all';
+    this.renderFilters();
+  }
+
+  /** The asset chips and the venue menu, in the UI language. */
+  renderFilters() {
+    this.chips.innerHTML = ASSET_FILTERS.map((id) => (
+      `<button type="button" data-asset="${id}" aria-pressed="${id === this.asset}" class="${id === this.asset ? 'on' : ''}">${t(`search.filter.${id}`)}</button>`
+    )).join('');
+    // FORMULA is a computed chart, not a venue, so it is not offered here.
+    const venues = ['all', ...Object.keys(SOURCES).filter((id) => id !== 'FORMULA')];
+    this.venueSel.innerHTML = venues.map((id) => (
+      `<option value="${id}"${id === this.venue ? ' selected' : ''}>${id === 'all' ? t('search.venue.all') : esc(SOURCES[id].name)}</option>`
+    )).join('');
+  }
+
+  /** The watchlist's symbols as search rows (the watchlists chip, and an empty search). */
+  watchRows() {
+    return activeWatchSymbols().map((full) => {
+      const known = KNOWN_ROWS.get(full);
+      return { full, ticker: displayTicker(full), name: known?.name || '', exchange: '', type: known?.type || '', category: 'watchlist' };
+    });
+  }
+
   open(mode = 'open', text = '') {
     this.mode = mode;
     this.el.hidden = false;
+    this.resetFilters();
     this.el.querySelector('.search-title').textContent = TITLES[mode] || TITLES.open;
     this.input.value = text;
     this.input.focus();
@@ -144,6 +245,7 @@ export class SymbolSearch {
     // Drop results for the previous text right away, so Enter never picks a stale row.
     this.crypto = [];
     this.yahoo = [];
+    this.vci = [];
     // A list of symbols ("AAPL, MSFT"): Enter adds them all, so there is nothing to search for.
     this.listTokens = this.mode === 'add' && this.onAddMany ? parseSymbolList(this.input.value) : null;
     if (this.listTokens) { this.renderList(); return; }
@@ -159,6 +261,9 @@ export class SymbolSearch {
       searchYahoo(sq)
         .then((rows) => { if (seq === this.seq) { this.yahoo = rows; this.render(q); } })
         .catch(() => { if (seq === this.seq) { this.yahoo = []; this.render(q); } });
+      searchVci(sq)
+        .then((rows) => { if (seq === this.seq && rows.length) { this.vci = rows; this.render(q); } })
+        .catch(() => {});
     }, 220);
   }
 
@@ -184,9 +289,18 @@ export class SymbolSearch {
   render(q) {
     const tok = this.token;
     const sq = this.searchText(q);
-    // Empty: the popular symbols, then crypto market cap and dominance in a section of their own.
-    const rows = !q ? [...POPULAR, ...CRYPTOCAP_IDS.map(cryptocapRow)]
-      : sq ? mergeResults([this.yahoo, this.crypto, searchCryptocap(sq)], sq) : [];
+    // Empty: the popular symbols (one chip's class when one is picked), then crypto market cap
+    // and dominance in a section of their own; with the watchlists chip, the watchlist itself.
+    const watchlist = new Set(activeWatchSymbols());
+    const filters = { asset: this.asset, venue: this.venue, watchlist };
+    // Filtering each source before mergeResults ranks them: its 60-row cap then applies to the
+    // rows this chip and venue keep, so a narrow chip is not starved by rows from other classes.
+    const keep = (list) => filterRows(list, filters);
+    const rows = !q
+      ? keep(this.asset === 'watchlists' ? this.watchRows()
+        : this.asset === 'all' ? [...POPULAR, ...CRYPTOCAP_IDS.map(cryptocapRow)]
+          : [...EMPTY_ROWS, ...CRYPTOCAP_IDS.map(cryptocapRow)])
+      : sq ? mergeResults([keep(this.yahoo), keep(this.crypto), keep(this.vci), keep(searchCryptocap(sq))], sq) : [];
     // A formula (GC=F/SI=F, issue #69): "Chart formula" first, or after the results when the text is
     // more likely a ticker with a dash (BTC-USD). Text that doesn't read as one says why, first.
     const formula = q ? detectFormula(q) : null;
@@ -196,7 +310,7 @@ export class SymbolSearch {
       if (formula.ambiguous) rows.push(row); else rows.unshift(row);
     }
     this.rows = rows;
-    let html = q ? '' : `<div class="sr-section">${t('search.popular')}</div>`;
+    let html = q ? '' : `<div class="sr-section">${t(this.asset === 'all' ? 'search.popular' : `search.filter.${this.asset}`)}</div>`;
     rows.forEach((r, i) => {
       if (r.formulaError) {
         html += `<div class="sr-row sr-formula sr-formula-error" data-i="${i}" role="alert">
@@ -211,10 +325,10 @@ export class SymbolSearch {
         if (tok && rows.length > i + 1) html += `<div class="sr-section">${esc(t('formula.pickFor', { symbol: tok.symbol }))}</div>`;
         return;
       }
-      if (!q && i === POPULAR.length) html += `<div class="sr-section">${t('search.cryptocap')}</div>`;
+      if (!q && r.category === 'cryptocap' && rows[i - 1]?.category !== 'cryptocap') html += `<div class="sr-section">${t('search.cryptocap')}</div>`;
       const src = sourceOf(r);
       // Crypto rows: the exchange is the source. Others: the exchange, then where the data comes from.
-      const exch = ['binance', 'coinbase', 'bybit', 'okx', 'cmc'].includes(src.key) ? '' : shortExchange(r.exchange);
+      const exch = ['binance', 'coinbase', 'bybit', 'okx', 'bitstamp', 'cmc'].includes(src.key) ? '' : shortExchange(r.exchange);
       html += `<div class="sr-row" data-i="${i}">
           <span class="sr-ticker">${esc(r.ticker)}</span>
           <span class="sr-name">${esc(r.name)}</span>
@@ -222,7 +336,11 @@ export class SymbolSearch {
           <span class="sr-src">${exch ? `<span class="sr-exch">${esc(typeLabel(exch))}</span>` : ''}<span class="sr-badge" data-src="${src.key}" title="${esc(t('search.dataFrom', { source: src.label }))}">${esc(src.label)}</span></span>
         </div>`;
     });
-    if (!rows.length) html = `<div class="sr-empty">${q ? t('search.searching') : t('search.typeToSearch')}</div>`;
+    if (!rows.length) {
+      html = `<div class="sr-empty">${q ? t('search.searching')
+        : this.asset === 'watchlists' && !watchlist.size ? t('app.wl.empty')
+          : this.asset === 'all' ? t('search.typeToSearch') : t('mk.noMatches')}</div>`;
+    }
     this.list.innerHTML = html;
     this.active = 0;
     this.highlight();

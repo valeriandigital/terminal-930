@@ -122,7 +122,7 @@ if (!process.versions.electron) {
         check('script picker uses the exact built-in native control and styling', JSON.stringify(builtinStyle) === JSON.stringify(scriptStyle) && scriptStyle[0] === 'color');
         check('default picker is black, not a text field', await run('document.querySelector("#ind-settings [data-param=in0]").value === "#000000"'));
         check('hex-looking ordinary text remains a text field', await run('document.querySelector("#ind-settings [data-param=in1]").type === "text"'));
-        check('checkbox, select and number controls keep their types', await run('document.querySelector("#ind-settings [data-param=in2]").type === "checkbox" && document.querySelector("#ind-settings [data-param=in3]").tagName === "SELECT" && document.querySelector("#ind-settings [data-param=in4]").type === "number"'));
+        check('checkbox, select and number controls keep their types', await run('document.querySelector("#ind-settings [data-param=in2]").type === "checkbox" && document.querySelector("#ind-settings [data-select=in3] .ss-select-btn") !== null && document.querySelector("#ind-settings [data-param=in3]").type === "hidden" &&document.querySelector("#ind-settings [data-param=in4]").type === "number"'));
         await select('in0', '#16a085');
         check('color selection recalculates marker color immediately', await run('probeEntry().inst.params.in0 === "#16a085" && probeEntry().markerData.every(m => m.color === "#16a085")'));
         check('color selection also recalculates plot color', await run('probeEntry().series[0].api.options().color === "#16a085"'));

@@ -1,16 +1,20 @@
-// Bybit and OKX: spot pairs and USDT/USDC perpetuals, read straight from the exchanges' public APIs
-// (no key; both allow it from a browser). Charts load history over REST and move with every trade
-// over WebSocket; lists, search and live quotes for the watchlist come from their ticker feeds.
+// Bybit and OKX (spot pairs and USDT/USDC perpetuals) and Bitstamp (spot pairs), read straight from
+// the exchanges' public APIs (no key; all three allow it from a browser, but for Bitstamp's ticker
+// list, see bitstampTicker). Charts load history over REST and move with every trade over WebSocket;
+// lists, search and live quotes for the watchlist come from their ticker feeds (Bitstamp's socket
+// has no ticker channel: its trades move the price).
 //
-//  BYBIT   Bybit spot             "BYBIT:BTCUSDT"
-//  BYBITF  Bybit perpetuals       "BYBITF:BTCUSDT"  (shown as BTCUSDT.P)
-//  OKX     OKX spot               "OKX:BTC-USDT"
-//  OKXF    OKX perpetual swaps    "OKXF:BTC-USDT"   (shown as BTC-USDT.P; OKX's own id is BTC-USDT-SWAP)
+//  BYBIT     Bybit spot             "BYBIT:BTCUSDT"
+//  BYBITF    Bybit perpetuals       "BYBITF:BTCUSDT"  (shown as BTCUSDT.P)
+//  OKX       OKX spot               "OKX:BTC-USDT"
+//  OKXF      OKX perpetual swaps    "OKXF:BTC-USDT"   (shown as BTC-USDT.P; OKX's own id is BTC-USDT-SWAP)
+//  BITSTAMP  Bitstamp spot          "BITSTAMP:BTCUSD" (Bitstamp's own id is btcusd; BTC/USD goes back to August 2011)
 
 import { t } from './i18n.js';
+import { apiUrl, dataMode, serverHas } from './env.js';
 import { basePlan, aggregateUtc, utcBucket } from './timeframes.js';
 
-const NAMES = { BYBIT: 'Bybit', BYBITF: 'Bybit Futures', OKX: 'OKX', OKXF: 'OKX Futures' };
+const NAMES = { BYBIT: 'Bybit', BYBITF: 'Bybit Futures', OKX: 'OKX', OKXF: 'OKX Futures', BITSTAMP: 'Bitstamp' };
 
 /** Seconds to add to UTC so intraday bars show in the viewer's local time. */
 const localOffset = () => -new Date().getTimezoneOffset() * 60;
@@ -29,7 +33,8 @@ async function getFrom(src, hosts, path) {
       const r = await fetch(host + path);
       const body = await r.json().catch(() => null);
       if (r.status === 403 || r.status === 451) throw Object.assign(new Error(t('feed.unreachable', { source: NAMES[src] })), { status: r.status });
-      if (!r.ok) throw Object.assign(new Error(body?.retMsg || body?.msg || `HTTP ${r.status}`), { status: r.status });
+      // Bitstamp: { errors: [{ message }] }.
+      if (!r.ok) throw Object.assign(new Error(body?.retMsg || body?.msg || body?.errors?.[0]?.message || `HTTP ${r.status}`), { status: r.status });
       // Both answer 200 with an error code in the body for a bad symbol and the like.
       if (body?.retCode != null && body.retCode !== 0) throw Object.assign(new Error(body.retMsg || 'Bybit error'), { status: 400 });
       if (body?.code != null && body.code !== '0') throw Object.assign(new Error(body.msg || 'OKX error'), { status: 400 });
@@ -58,11 +63,38 @@ const okxGet = (src, path) => getFrom(src, OKX_REST, path);
 /** OKX's instrument id for one of our tickers: perpetuals end in -SWAP. */
 const okxId = (src, ticker) => (src === 'OKXF' ? `${ticker}-SWAP` : ticker);
 
+const BITSTAMP_REST = ['https://www.bitstamp.net'];
+const BITSTAMP_WS = ['wss://ws.bitstamp.net'];
+const bitstampGet = (path) => getFrom('BITSTAMP', BITSTAMP_REST, path);
+/** Bitstamp's market symbol for one of our tickers: BTCUSD → btcusd. */
+const bitstampId = (ticker) => ticker.toLowerCase();
+const noSymbol = (src, ticker) => Object.assign(new Error(t('feed.noSymbol', { symbol: ticker, source: NAMES[src] })), { status: 404 });
+
+let bitstampPairs = null;
+/**
+ * Bitstamp's spot markets that trade, kept for 5 minutes (it has no lookup for one market):
+ * [{ ticker, base, quote, pair, tick }]. Its perpetuals (btcusd-perp) are left out.
+ */
+function bitstampMarkets() {
+  if (bitstampPairs && Date.now() - bitstampPairs.t < 300000) return bitstampPairs.p;
+  const p = bitstampGet('/api/v2/markets/').then((list) => {
+    if (!Array.isArray(list)) throw new Error(t('feed.unreachable', { source: NAMES.BITSTAMP }));
+    return list.filter((m) => m.market_type === 'SPOT' && m.trading === 'Enabled' && m.market_symbol).map((m) => {
+      const d = Number.isInteger(m.counter_decimals) ? m.counter_decimals : 2;
+      return { ticker: m.market_symbol.toUpperCase(), base: m.base_currency, quote: m.counter_currency, pair: m.name, tick: (10 ** -d).toFixed(d) };
+    });
+  });
+  p.catch(() => { if (bitstampPairs?.p === p) bitstampPairs = null; });
+  bitstampPairs = { t: Date.now(), p };
+  return p;
+}
+
 export const EXCHANGE_SOURCES = {
   BYBIT: { name: NAMES.BYBIT, crypto: true },
   BYBITF: { name: NAMES.BYBITF, crypto: true, suffix: '.P' },
   OKX: { name: NAMES.OKX, crypto: true },
   OKXF: { name: NAMES.OKXF, crypto: true, suffix: '.P' },
+  BITSTAMP: { name: NAMES.BITSTAMP, crypto: true },
 };
 export const isExchangeSource = (src) => !!EXCHANGE_SOURCES[src];
 
@@ -150,8 +182,55 @@ const ADAPTERS = {
     },
     ping: () => 'ping',
   },
+  bitstamp: {
+    plan: 'bitstamp',
+    limit: 1000,
+    /**
+     * Candles up to endMs (or now), oldest first. Bitstamp's `end` is in seconds and keeps the
+     * candle that starts at it. It fills quiet stretches with empty candles, so a short page is
+     * the start of the market (BTC/USD: 18 August 2011).
+     */
+    async candles(src, ticker, step, endMs) {
+      const end = endMs == null ? '' : `&end=${Math.floor(endMs / 1000)}`;
+      let body;
+      try {
+        body = await bitstampGet(`/api/v2/ohlc/${bitstampId(ticker)}/?step=${step}&limit=1000${end}`);
+      } catch (e) {
+        throw e.status === 404 ? noSymbol(src, ticker) : e; // an unknown market: 404, empty body
+      }
+      const list = body?.data?.ohlc;
+      if (!Array.isArray(list)) throw new Error(t('feed.unreachable', { source: NAMES[src] }));
+      const rows = list.map((k) => row(k.timestamp * 1000, k.open, k.high, k.low, k.close, k.volume)).sort((a, b) => a.time - b.time);
+      return { rows, more: list.length >= 1000 };
+    },
+    async info(src, ticker) {
+      const s = (await bitstampMarkets()).find((m) => m.ticker === ticker);
+      if (!s) throw noSymbol(src, ticker);
+      return { base: s.base, quote: s.quote, tick: s.tick, size: 1 };
+    },
+    wsUrl: (src, i) => BITSTAMP_WS[i % BITSTAMP_WS.length],
+    // One channel per subscribe message.
+    subscribe: (src, channels) => channels.map((channel) => JSON.stringify({ event: 'bts:subscribe', data: { channel } })),
+    tradeTopic: (src, ticker) => `live_trades_${bitstampId(ticker)}`,
+    trades(m) {
+      if (m.event !== 'trade' || !m.channel?.startsWith('live_trades_') || !m.data) return [];
+      const d = m.data;
+      // microtimestamp: microseconds, as a string.
+      return [{ ms: Math.floor(Number(d.microtimestamp) / 1000) || Number(d.timestamp) * 1000, price: +(d.price_str ?? d.price), size: +(d.amount_str ?? d.amount) }];
+    },
+    // No ticker channel: the trades move the last price, the 24h open comes from the REST ticker.
+    tickerTopic: (src, ticker) => `live_trades_${bitstampId(ticker)}`,
+    tickers(m) {
+      return this.trades(m).map((tr) => ({ ticker: m.channel.slice('live_trades_'.length).toUpperCase(), last: tr.price, open: null }));
+    },
+    openFromList: true,
+    ping: () => JSON.stringify({ event: 'bts:heartbeat' }),
+    /** Bitstamp asks for a new connection before it takes a server down. */
+    reconnect: (m) => m.event === 'bts:request_reconnect',
+  },
 };
-const adapterOf = (src) => (src === 'BYBIT' || src === 'BYBITF' ? ADAPTERS.bybit : ADAPTERS.okx);
+const ADAPTER_OF = { BYBIT: 'bybit', BYBITF: 'bybit', OKX: 'okx', OKXF: 'okx', BITSTAMP: 'bitstamp' };
+const adapterOf = (src) => ADAPTERS[ADAPTER_OF[src] || 'okx'];
 
 /** Parses a WebSocket message (OKX answers a ping with a bare "pong"). */
 const parse = (data) => { try { return JSON.parse(data); } catch { return null; } };
@@ -247,6 +326,7 @@ export class ExchangeFeed {
       ws.onmessage = (ev) => {
         const m = parse(ev.data);
         if (!m) return;
+        if (this.ex.reconnect?.(m)) { ws.close(); return; } // onclose connects again
         for (const tr of this.ex.trades(m)) tick({ time: Math.floor(tr.ms / 1000) + this.shift, utcTime: Math.floor(tr.ms / 1000), price: tr.price, volume: tr.size * this.size });
       };
       ws.onclose = () => {
@@ -290,6 +370,7 @@ const PERP_QUOTES = new Set(['USDT', 'USDC']);
  */
 export async function exchangeMarket(src) {
   const pct = (last, open) => (open ? ((last - open) / open) * 100 : null);
+  if (src === 'BITSTAMP') return bitstampMarket(pct);
   if (src === 'BYBIT' || src === 'BYBITF') {
     const cat = bybitCat(src);
     const [inst, tick] = await Promise.all([
@@ -317,6 +398,39 @@ export async function exchangeMarket(src) {
     const turnover = src === 'OKXF' ? (+r.volCcy24h || 0) * (last || 0) : +r.volCcy24h || 0;
     return { ticker: `${parts[0]}-${parts[1]}`, base: parts[0], quote: parts[1], price: Number.isFinite(last) ? last : null, change: pct(last, +r.open24h), rank: turnover };
   }).filter(Boolean);
+}
+
+/**
+ * Bitstamp's ticker for every pair, [] when it can't be read (the pairs still list, without prices).
+ * Its CDN serves a cached copy without the CORS header Bitstamp's other endpoints carry, so a page
+ * with the Wickline server asks the server (server.mjs /api/bitstamp/ticker); one without tries directly.
+ */
+async function bitstampTicker() {
+  try {
+    if ((await dataMode()) === 'server' && serverHas('bitstamp')) {
+      const r = await fetch(apiUrl('api/bitstamp/ticker'), { cache: 'no-store', signal: AbortSignal.timeout(15000) });
+      const j = r.ok ? await r.json().catch(() => null) : null;
+      return Array.isArray(j) ? j : [];
+    }
+    const j = await bitstampGet('/api/v2/ticker/');
+    return Array.isArray(j) ? j : [];
+  } catch {
+    return [];
+  }
+}
+
+/** Bitstamp: its spot markets with the ticker's last price, change from 24h ago and turnover in the quote currency. */
+async function bitstampMarket(pct) {
+  const [pairs, tick] = await Promise.all([bitstampMarkets(), bitstampTicker()]);
+  const prices = new Map(tick.map((r) => [r?.pair, r])); // pair: "BTC/USD", the market's name
+  return pairs.map((s) => {
+    const r = prices.get(s.pair) || {};
+    const last = +r.last;
+    return {
+      ticker: s.ticker, base: s.base, quote: s.quote,
+      price: Number.isFinite(last) ? last : null, change: pct(last, +r.open_24), rank: (+r.volume || 0) * (last || 0),
+    };
+  });
 }
 
 const markets = {};
@@ -348,13 +462,20 @@ export function streamExchangeQuotes(stream, src, tickers, gen) {
     if (q.last != null && gen === stream.gen) stream.emit(`${src}:${ticker}`, q.last, q.open);
   };
   const wanted = new Set(tickers);
-  exchangeList(src).then((rows) => {
+  const snapshot = () => exchangeList(src).then((rows) => {
     for (const r of rows) {
       if (!wanted.has(r.ticker) || r.price == null) continue;
       const open = r.change != null ? r.price / (1 + r.change / 100) : null;
       if (!last.has(r.ticker)) put(r.ticker, { last: r.price, open });
+      else if (ex.openFromList) put(r.ticker, { open }); // the socket's trades carry no 24h open
     }
   }).catch(() => {});
+  snapshot();
+  // Where only trades stream (Bitstamp), the price 24h ago moves on: read it again every 5 minutes.
+  if (ex.openFromList) {
+    const again = () => { if (gen === stream.gen) { snapshot(); stream.timers.push(setTimeout(again, 300000)); } };
+    stream.timers.push(setTimeout(again, 300000));
+  }
   let host = 0;
   const open = () => {
     if (gen !== stream.gen) return;
@@ -367,6 +488,7 @@ export function streamExchangeQuotes(stream, src, tickers, gen) {
     };
     ws.onmessage = (ev) => {
       const m = parse(ev.data);
+      if (m && ex.reconnect?.(m)) { ws.close(); return; } // onclose opens a new one
       if (m) for (const u of ex.tickers(m)) if (wanted.has(u.ticker)) put(u.ticker, u);
     };
     ws.onclose = () => {

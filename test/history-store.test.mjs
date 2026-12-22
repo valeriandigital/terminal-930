@@ -73,6 +73,17 @@ try {
     assert.deepEqual(await s.readMonth(A, '2024-03'), []);
   });
 
+  await ok('a download marks its series used; bars kept from a chart answer (touch false) do not', async () => {
+    const s = new HistoryStore(tmp);
+    const C = { provider: 'yahoo', symbol: 'CCC', interval: '1h' };
+    const D = { provider: 'alpaca', symbol: 'DDD', interval: '1h' };
+    await s.writeMonth(C, '2024-03', [bar(T('2024-03-04T15:00:00Z'))], { touch: false });
+    await s.writeMonth(D, '2024-03', [bar(T('2024-03-04T15:00:00Z'))]);
+    assert.equal((await s.index(C)).used, 0, 'a chart answer any site can ask for leaves used alone');
+    assert.ok((await s.index(D)).used > Date.now() - 60e3, 'a download counts as just used');
+    await s.remove(C); await s.remove(D);
+  });
+
   await ok('one series or everything can be deleted', async () => {
     const s = new HistoryStore(tmp);
     await s.remove(BTC);

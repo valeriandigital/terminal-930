@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import {
   isSection, sectionName, sectionOf, symbolsOf, cleanList, uniqueName, addSection, renameSection,
   removeSection, moveEntry, sectionsBySymbol, nextSort, sortedOrder, uniqueListName, cleanLists,
-  loadWatchlists, addList, renameList, removeList, updateList,
+  loadWatchlists, addList, renameList, removeList, updateList, absChange, changeText, clickSort, sortValue,
 } from '../public/js/watchlist.js';
 
 let failed = 0;
@@ -87,6 +87,75 @@ test('sorting is a view inside each section and never changes the list', () => {
   assert.deepEqual(show('asc'), ['C', 'A', 'B', '§Tech', 'E', 'F', 'D']); // ties keep order, no change last
   assert.deepEqual(show(null), list);
   assert.deepEqual(list, before);
+});
+
+// #91: the Change column (absolute change since the previous close), its text and its sort.
+const near = (a, b) => assert.ok(Math.abs(a - b) < 1e-9, `${a} != ${b}`);
+const en = (v, d) => new Intl.NumberFormat('en-US', { minimumFractionDigits: d, maximumFractionDigits: d }).format(v);
+const de = (v, d) => new Intl.NumberFormat('de-DE', { minimumFractionDigits: d, maximumFractionDigits: d }).format(v);
+
+test('the change is worked back from the % change, or read from the previous close', () => {
+  near(absChange({ price: 102, change: 2 }), 2); // previous close 100
+  near(absChange({ price: 99, change: -1 }), -1);
+  const pct = ((1.08123 - 1.08) / 1.08) * 100; // forex, as a feed computes it
+  near(absChange({ price: 1.08123, change: pct }), 0.00123);
+  near(absChange({ price: 0.00001234, change: ((0.00001234 - 0.0000129) / 0.0000129) * 100 }), -0.00000056);
+  // A spread below zero: the % is taken against |previous|, so the change comes from prevClose.
+  assert.equal(absChange({ price: -8, change: 20, prevClose: -10 }), 2);
+  assert.equal(absChange({ price: 5, change: 0 }), 0);
+  for (const q of [null, {}, { price: 5 }, { price: 5, change: null }, { price: 5, change: NaN }, { price: NaN, change: 1 }, { price: 5, change: -100 }]) {
+    assert.equal(absChange(q), null, JSON.stringify(q));
+  }
+});
+
+test('the change is written to the symbol\'s own decimals, + and green up, red down', () => {
+  assert.deepEqual(changeText(2.45, 2, en), { text: '+2.45', dir: 'up' });
+  assert.deepEqual(changeText(-1.1, 2, en), { text: '-1.10', dir: 'down' });
+  assert.deepEqual(changeText(-2345.678, 2, en), { text: '-2,345.68', dir: 'down' }); // BTC-sized
+  assert.deepEqual(changeText(0.00123, 5, en), { text: '+0.00123', dir: 'up' }); // forex
+  assert.deepEqual(changeText(-0.00000056, 8, en), { text: '-0.00000056', dir: 'down' }); // a small coin
+  assert.deepEqual(changeText(0.00123, 5, de), { text: '+0,00123', dir: 'up' }); // the UI language's decimal mark
+  assert.deepEqual(changeText(1.5, 0, en), { text: '+2', dir: 'up' });
+  // Rounded before the sign: a change too small for the precision is a plain zero, never "-0.00".
+  assert.deepEqual(changeText(-0.001, 2, en), { text: '0.00', dir: '' });
+  assert.deepEqual(changeText(-0, 2, en), { text: '0.00', dir: '' });
+  assert.deepEqual(changeText(0.004, 2), { text: '0.00', dir: '' });
+  assert.deepEqual(changeText(null, 2), { text: '—', dir: '' });
+  assert.deepEqual(changeText(NaN, 2), { text: '—', dir: '' });
+  assert.deepEqual(changeText(1.234, undefined), { text: '+1.23', dir: 'up' }); // no precision: 2
+});
+
+test('one column is sorted at a time: the same header cycles, the other starts high to low', () => {
+  let s = { by: 'pct', mode: null };
+  s = clickSort(s, 'abs'); assert.deepEqual(s, { by: 'abs', mode: 'desc' });
+  s = clickSort(s, 'abs'); assert.deepEqual(s, { by: 'abs', mode: 'asc' });
+  s = clickSort(s, 'abs'); assert.deepEqual(s, { by: 'abs', mode: null });
+  s = clickSort(s, 'abs'); assert.deepEqual(s, { by: 'abs', mode: 'desc' });
+  s = clickSort(s, 'pct'); assert.deepEqual(s, { by: 'pct', mode: 'desc' }); // switching resets to high to low
+  s = clickSort(clickSort(s, 'pct'), 'abs'); assert.deepEqual(s, { by: 'abs', mode: 'desc' });
+  assert.deepEqual(clickSort(null, 'pct'), { by: 'pct', mode: 'desc' });
+});
+
+test('sorting by change orders by the amount, not the %, and still never changes the list', () => {
+  const list = ['AAPL', 'MSFT', 'NVDA', '§FX', 'EURUSD', 'GBPUSD', 'X'];
+  const before = [...list];
+  const quotes = {
+    AAPL: { price: 200, change: (5 / 195) * 100 }, // +5.00, +2.56%
+    MSFT: { price: 400, change: (-10 / 410) * 100 }, // -10.00, -2.44%
+    NVDA: { price: 100, change: (3 / 97) * 100 }, // +3.00, +3.09%
+    EURUSD: { price: 1.08123, change: (0.00123 / 1.08) * 100 },
+    GBPUSD: { price: 1.25, change: (-0.002 / 1.252) * 100 },
+    X: { price: 7 }, // no change yet: last
+  };
+  const show = (mode, by) => sortedOrder(list, (s) => sortValue(quotes[s], by), mode).map((i) => list[i]);
+  assert.deepEqual(show('desc', 'pct'), ['NVDA', 'AAPL', 'MSFT', '§FX', 'EURUSD', 'GBPUSD', 'X']);
+  assert.deepEqual(show('desc', 'abs'), ['AAPL', 'NVDA', 'MSFT', '§FX', 'EURUSD', 'GBPUSD', 'X']);
+  assert.deepEqual(show('asc', 'abs'), ['MSFT', 'NVDA', 'AAPL', '§FX', 'GBPUSD', 'EURUSD', 'X']);
+  assert.deepEqual(show(null, 'abs'), list);
+  assert.deepEqual(list, before);
+  near(sortValue(quotes.AAPL, 'abs'), 5);
+  assert.equal(sortValue(quotes.AAPL, 'pct'), quotes.AAPL.change);
+  assert.equal(sortValue(undefined, 'abs'), null);
 });
 
 test('lists: add, rename, delete, unique names', () => {
