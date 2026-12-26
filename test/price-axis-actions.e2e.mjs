@@ -320,9 +320,9 @@ if (!process.versions.electron) {
           await shot('alert-list-and-line');
         });
         await scenario('log coordinates and native axis drag', async () => {
-          await run(`${view()}.setLogScale(true)`); await frame();
+          await run(`${view()}.setScaleOption('log')`); await frame();
           const p = await hover('main', .35);
-          await check('log scale uses the main series logarithmic coordinate conversion', `${view()}.state.logScale && !${a()}.root.hidden && ${a()}.point.price===${p.price}`);
+          await check('log scale uses the main series logarithmic coordinate conversion', `${view()}.state.scaleMode==='log' && !${a()}.root.hidden && ${a()}.point.price===${p.price}`);
           const p2 = await open(.48); await choose('hline');
           await check('native log-scale hline action uses the frozen logarithmic price', `${d()}.items.at(-1).p1.price===${p2.price}`);
           await shot('log-hline');
@@ -335,7 +335,7 @@ if (!process.versions.electron) {
           mouse('mouseUp', {x:label.x,y:label.y+72}); await wait(140);
           const after = await run(`Math.abs(${view()}.main.priceToCoordinate(160)-${view()}.main.priceToCoordinate(180))`);
           await check('native drag starting on price text still scales the actual main axis', Number.isFinite(before) && Number.isFinite(after) && Math.abs(before - after) > 1, {before,after});
-          await run(`${view()}.setLogScale(false); ${view()}.resetView()`); await frame();
+          await run(`${view()}.setScaleOption('normal'); ${view()}.resetView()`); await frame();
         });
         await scenario('tools measurement replay and no data', async () => {
           await run(`${view()}.setTool('trend')`); await hover();

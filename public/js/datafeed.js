@@ -556,9 +556,9 @@ class YahooLive {
   }
 }
 
-// Names of every US stock and ETF from the bundled lists (static mode), for chart titles.
+// Names of every US stock and ETF from the bundled lists, for the watchlist and chart titles (static mode).
 let namesPromise = null;
-function usNames() {
+export function usNames() {
   namesPromise ||= Promise.all(['us-stocks', 'us-etfs'].map((id) => getJson(`data/${id}.json`).catch(() => [])))
     .then((lists) => new Map(lists.flat().map((r) => [r.s, r.n])));
   return namesPromise;
@@ -662,7 +662,14 @@ function yahooInitialRefresh(key, fresh) {
   const first = bars[0].time;
   let cut = entry.data.bars.findIndex((b) => b.time >= first);
   if (cut < 0) cut = entry.data.bars.length;
-  const merged = entry.data.bars.slice(0, cut).concat(bars.map((b) => ({ ...b })));
+  const refreshed = bars.map((b) => ({ ...b }));
+  if (key.split('|')[1] === '1D') {
+    const times = new Set(refreshed.map((b) => b.time));
+    const last = refreshed[refreshed.length - 1].time;
+    refreshed.push(...entry.data.bars.slice(cut).filter((b) => b.time <= last && !times.has(b.time)));
+    refreshed.sort((a, b) => a.time - b.time);
+  }
+  const merged = entry.data.bars.slice(0, cut).concat(refreshed);
 
   yahooInitialCacheBars += merged.length - entry.bars;
   entry.data = {
@@ -674,6 +681,20 @@ function yahooInitialRefresh(key, fresh) {
   yahooInitialCache.delete(key);
   yahooInitialCache.set(key, entry);
   trimYahooInitialCache();
+}
+
+/**
+ * What a live trade's % change is measured from: the close before the trade's own session. The polled
+ * quote (server.mjs sparkQuote) is about the last regular session until the next one has traded, so a
+ * pre-market, overnight or first trade of a newer day is measured from that session's close; a trade
+ * of the same day (the session itself, after-hours) from the close before it.
+ */
+export function yahooChangeBase(base, trade) {
+  if (!Number.isFinite(base?.lastClose) || !Number.isFinite(base.sessionTime)) return base?.prevClose ?? null;
+  const day = (t) => Math.floor((t + (base.tzOffset || 0)) / 86400);
+  const overnight = trade.m !== PRE_MARKET && trade.m !== REGULAR_SESSION && trade.m !== AFTER_HOURS;
+  const newer = Number.isFinite(trade.t) && day(trade.t / 1000) > day(base.sessionTime);
+  return newer || (overnight && Number.isFinite(trade.m)) ? base.lastClose : base.prevClose ?? null;
 }
 
 class YahooFeed {
@@ -748,7 +769,9 @@ class YahooFeed {
     }
 
     this.night = this.night && res.meta?.overnight === true; // no key, not a US stock: overnight trades stay a price line
-    this.lateBars = this.night; // its official overnight bars come after the live ones (chart-view applyBars)
+    // Official bars that can come after newer ones (chart-view applyBars): the overnight ones, and a
+    // day Yahoo sent without a close at first (issue #113).
+    this.lateBars = this.night || (this.server && !!this.tf.daily);
     if (!this.server) {
       this.canLoadMore = res.full;
       const name = (await usNames()).get(this.ticker);
@@ -1211,7 +1234,7 @@ export class QuoteStream {
     this.unsubs = [];
     this.symbols = [];
     this.gen = 0;
-    this.yahooBase = new Map(); // ticker -> { prevClose, precision, lastTickAt }
+    this.yahooBase = new Map(); // ticker -> { prevClose, lastClose, sessionTime, tzOffset, precision, lastTickAt }
   }
 
   setSymbols(symbols) {
@@ -1336,7 +1359,8 @@ export class QuoteStream {
         const base = this.yahooBase.get(ticker) || {};
         base.lastTickAt = Date.now();
         this.yahooBase.set(ticker, base);
-        const change = base.prevClose ? ((t.p - base.prevClose) / base.prevClose) * 100
+        const from = yahooChangeBase(base, t);
+        const change = from ? ((t.p - from) / from) * 100
           : Number.isFinite(t.cp) ? t.cp : null; // the stream's own % change (static site)
         this.onQuote(`YAHOO:${ticker}`, { price: t.p, change, precision: base.precision });
       }));
@@ -1344,7 +1368,7 @@ export class QuoteStream {
     const apply = (rows) => {
       for (const r of rows) {
         const base = this.yahooBase.get(r.symbol) || {};
-        Object.assign(base, { prevClose: r.prevClose, precision: r.precision ?? base.precision });
+        Object.assign(base, { prevClose: r.prevClose, lastClose: r.lastClose, sessionTime: r.sessionTime, tzOffset: r.tzOffset, precision: r.precision ?? base.precision });
         this.yahooBase.set(r.symbol, base);
         // Don't overwrite a fresher streamed price with the polled one.
         if (!base.lastTickAt || Date.now() - base.lastTickAt > 60000) {

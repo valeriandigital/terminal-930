@@ -4,7 +4,7 @@
 // opens it on the active chart.
 
 import { apiUrl, dataMode } from './env.js';
-import { $, esc, store, formatVolume, fixed } from './util.js';
+import { $, esc, store, formatVolume, fixed, copyText } from './util.js';
 import { t, locale } from './i18n.js';
 import { appZone, instantText } from './time-display.js';
 import { groupName as sectorName, MARKETS as HEATMAP_MARKETS, tileCode } from './heatmap.js';
@@ -449,18 +449,7 @@ export class Screener {
   async copySymbols(btn) {
     const list = this.all.map((r) => r.s);
     if (!list.length) return;
-    const text = list.join('\n');
-    try { await navigator.clipboard.writeText(text); } catch {
-      // Clipboard access refused (a browser without focus or permission): the older way.
-      const ta = Object.assign(document.createElement('textarea'), { value: text });
-      ta.style.cssText = 'position:fixed;opacity:0';
-      document.body.append(ta);
-      ta.select();
-      const ok = document.execCommand('copy');
-      ta.remove();
-      btn.focus();
-      if (!ok) return;
-    }
+    if (!(await copyText(list.join('\n'), btn))) return;
     btn.textContent = t('sc.copied', { n: list.length.toLocaleString(locale) });
     clearTimeout(this.copyTimer);
     this.copyTimer = setTimeout(() => { if (btn.isConnected) btn.textContent = t('sc.copy'); }, 1500);

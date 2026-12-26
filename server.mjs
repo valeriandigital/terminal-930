@@ -23,7 +23,7 @@ import { replayNews } from './lib/replay-news.mjs';
 import { parseFomc, shapeEcon, shapeEarning, shapeEarnings } from './lib/calendar.mjs';
 import { MARKETS, MARKET_ORDER, FX_FALLBACK, usCountries, quoteCapUsd, shapeIntlEarnings, shapeListings, mergeMarkets } from './lib/markets.mjs';
 import { HEATMAP_MARKETS, heatmapMarket, marketStocks } from './lib/heatmap-markets.mjs';
-import { vciBars, vciGranularity, vciListing, vciMeta, vciQuotes, VCI_TZ_OFFSET } from './lib/vci.mjs';
+import { vciBars, vciGranularity, vciListing, vciMeta, vciQuotes, VCI_TZ_OFFSET, VCI_CHART_HOSTS, VCI_SITE_ORIGIN, fetchVciChartHosts } from './lib/vci.mjs';
 import { metalFutures } from './lib/search-aliases.mjs';
 import { optionsQuery, optionsBody } from './lib/options.mjs';
 import { replayOptionsChain } from './lib/replay-options.mjs';
@@ -35,6 +35,7 @@ import { History, ALPACA_NIGHT } from './lib/history.mjs';
 import { CryptocapStore } from './lib/cryptocap.mjs';
 import { monthOf } from './lib/history-store.mjs';
 import { alpacaSymbol, alpacaBars, nyOffset, inUsSession, isUsOvernight, isBinanceProvider, withOvernightBars } from './lib/history-sources.mjs';
+import { createMcp, loadMcpEnabled } from './lib/mcp.mjs';
 import os from 'node:os';
 
 // The app's version (package.json), reported by /api/health for the desktop app's update notice.
@@ -133,7 +134,11 @@ async function yahooGet(pathAndQuery, ttlMs) {
 // Vietcap (VCI): Vietnamese candles for HOSE, HNX, UPCOM and the VN indices (lib/vci.mjs maps
 // them). Its API only answers requests that look like they come from its own site, which a
 // browser page cannot fake, so the app asks this server instead.
-const VCI_BASE = 'https://trading.vietcap.com.vn';
+const VCI_BASE = VCI_SITE_ORIGIN;
+// The chart endpoint is served identically by api.vietcap.com.vn (a different
+// CDN pool, see VCI_CHART_HOSTS in lib/vci.mjs). Some networks get 403 from
+// trading.'s pool while api. answers fine (and vice versa), so chart requests
+// try both hosts before failing.
 const VCI_LIST_URL = 'https://ai.vietcap.com.vn/api/get_all_tickers';
 const VCI_HEADERS = {
   'User-Agent': UA, Accept: 'application/json, text/plain, */*', 'Content-Type': 'application/json',
@@ -146,14 +151,19 @@ async function vciFetch(url, init) {
   const data = await r.json().catch(() => null);
   if (!r.ok || !data) {
     const err = new Error(`VCI HTTP ${r.status}`);
-    err.status = r.status === 404 || r.status === 403 ? r.status : 502; // 403: Vietcap blocks the caller's region
+    err.status = r.status === 400 || r.status === 403 || r.status === 404 ? r.status : 502; // 400/403: that CDN pool refuses this caller (chart tries the other host first)
     throw err;
   }
   return data;
 }
 
-/** Candles ending at `to` (unix seconds): VCI ignores `from` and returns `countBack` bars. */
-function vciChart(symbol, tf, to, count) {
+/**
+ * Candles ending at `to` (unix seconds): VCI ignores `from` and returns `countBack` bars.
+ * Tries each chart host in turn: a 400/403/5xx/timeout from one pool (trading.) is
+ * often answered fine by the other (api.), so only fail when every host does. Both
+ * together stay under the page's 15 seconds (public/js/vci.js).
+ */
+async function vciChart(symbol, tf, to, count) {
   const timeFrame = vciGranularity(tf);
   if (!timeFrame) {
     const err = new Error('unsupported timeframe');
@@ -162,10 +172,11 @@ function vciChart(symbol, tf, to, count) {
   }
   const end = Number.isFinite(to) && to > 0 ? Math.floor(to) : Math.floor(Date.now() / 1000);
   const countBack = Math.max(1, Math.min(5000, Math.floor(count) || 1000));
-  return vciFetch(`${VCI_BASE}/api/chart/OHLCChart/gap-chart`, {
-    method: 'POST', headers: VCI_HEADERS,
-    body: JSON.stringify({ symbols: [symbol], from: end - countBack * 86400, to: end, timeFrame, countBack }), // VCI ignores `from`: it returns countBack bars
-  });
+  const body = JSON.stringify({ symbols: [symbol], from: end - countBack * 86400, to: end, timeFrame, countBack }); // VCI ignores `from`: it returns countBack bars
+  // Origin/Referer name trading. on both hosts: api. accepts them, and a
+  // mismatched pair only adds a variable when a pool starts refusing.
+  const chartFetch = (url, init) => fetch(url, { ...init, signal: AbortSignal.timeout(6500) });
+  return fetchVciChartHosts(chartFetch, VCI_CHART_HOSTS, body, VCI_HEADERS);
 }
 
 /** Every listed Vietnamese instrument, cached for six hours (it changes rarely). */
@@ -252,7 +263,107 @@ export function chartBucketUtc(tz, off) {
   };
 }
 
-function normalizeChart(json, tfCfg) {
+/**
+ * The newest daily (or longer) bar's close when Yahoo leaves it empty: from the evening until the
+ * next open its row can have the open, high, low and volume of the last session but no close, and the
+ * day was then missing from the chart. That session's last price is its close. Null when the last
+ * price is not from that bar.
+ */
+export function pendingClose(m, ts, tfCfg, off = 0) {
+  const at = m?.regularMarketTime, price = m?.regularMarketPrice;
+  if (!Number.isFinite(at) || !Number.isFinite(price) || at < ts) return null;
+  const day = (t) => Math.floor((t + off) / DAY);
+  if (tfCfg.interval === '1d' && day(at) !== day(ts)) return null;
+  return price;
+}
+
+/**
+ * Rows of a daily (or longer) answer that still have no close, among the newest 7: Yahoo can leave a
+ * finished day without one through the whole next session, and that day was then missing from the
+ * chart (issue #113). Each as { i, from, to }: its row and the UTC seconds it covers. The newest row
+ * is left out while pendingClose knows its close, or when it has no prices at all (not traded yet).
+ */
+export function closeGaps(json, tfCfg) {
+  const res = json?.chart?.result?.[0];
+  const ts = res?.timestamp, q = res?.indicators?.quote?.[0];
+  if (!tfCfg.daily || !ts?.length || !q) return [];
+  const m = res.meta || {}, last = ts.length - 1;
+  const gaps = [];
+  for (let i = Math.max(0, last - 6); i <= last; i++) {
+    if (q.close?.[i] != null) continue;
+    if (i === last && (q.open?.[i] == null || pendingClose(m, ts[i], tfCfg, m.gmtoffset || 0) != null)) continue;
+    // 30-minute bars go back 60 days.
+    if (Number.isFinite(m.regularMarketTime) && m.regularMarketTime - ts[i] > 55 * DAY) continue;
+    const next = ts[i + 1] ?? ts[i] + tfCfg.spacing;
+    // A futures day ends at 17:00; its evening trades belong to the next day.
+    const future = m.instrumentType === 'FUTURE' && tfCfg.interval === '1d';
+    gaps.push({ i, from: ts[i], to: future ? Math.min(next, ts[i] + 17 * 3600) : next });
+  }
+  return gaps;
+}
+
+/** A copy of a daily answer with those rows completed from its 30-minute bars: what Yahoo did send stays. */
+export function fillCloses(json, gaps, minutes) {
+  const mr = minutes?.chart?.result?.[0], mq = mr?.indicators?.quote?.[0];
+  if (!mr?.timestamp || !mq) return json;
+  const res = json.chart.result[0], q = res.indicators.quote[0];
+  const quote = { ...q };
+  for (const k of ['open', 'high', 'low', 'close', 'volume']) quote[k] = [...(q[k] || [])];
+  for (const { i, from, to } of gaps) {
+    // Yahoo adds a live point outside the asked range, so check every bar's time.
+    const at = mr.timestamp.flatMap((t, k) => (t >= from && t < to && [mq.open, mq.high, mq.low, mq.close].every((v) => v?.[k] != null) ? [k] : []));
+    if (!at.length) continue; // a holiday
+    quote.open[i] ??= mq.open[at[0]];
+    quote.high[i] ??= Math.max(...at.map((k) => mq.high[k]));
+    quote.low[i] ??= Math.min(...at.map((k) => mq.low[k]));
+    quote.volume[i] ??= at.reduce((sum, k) => sum + (mq.volume?.[k] || 0), 0);
+    quote.close[i] = Math.min(quote.high[i], Math.max(quote.low[i], mq.close[at[at.length - 1]]));
+  }
+  return { chart: { ...json.chart, result: [{ ...res, indicators: { ...res.indicators, quote: [quote] } }] } };
+}
+
+/** A daily answer with its missing closes filled in. The extra request is made only when one is missing. */
+const noMinutes = new Map(); // symbol → when its 30-minute bars failed or were slow: asked again a minute later
+async function withCloses(symbol, tfCfg, json) {
+  const gaps = closeGaps(json, tfCfg);
+  if (!gaps.length || Date.now() - (noMinutes.get(symbol) ?? 0) < 60e3) return json;
+  const p = new URLSearchParams({ interval: '30m', includePrePost: 'false', period1: String(gaps[0].from), period2: String(gaps[gaps.length - 1].to) });
+  let timer;
+  const minutes = await Promise.race([
+    yahooGet(`/v8/finance/chart/${encodeURIComponent(symbol)}?${p}`, 600e3).catch(() => null),
+    new Promise((r) => { timer = setTimeout(() => r(null), 4000); }), // slow: show the chart, the next refresh has it
+  ]);
+  clearTimeout(timer);
+  if (minutes) return fillCloses(json, gaps, minutes);
+  if (noMinutes.size > 1000) noMinutes.clear();
+  noMinutes.set(symbol, Date.now());
+  return json;
+}
+
+/**
+ * A spark answer's quote: the last regular price, its % change on the session before, and what a
+ * live trade is measured against. prevClose is the close before the session that price is from;
+ * lastClose is that price itself, the base for trades of a newer session (pre-market, overnight),
+ * and sessionTime when it was. Only for what trades in daily sessions: futures, forex and crypto
+ * carry on over midnight.
+ */
+export function sparkQuote(symbol, m = {}) {
+  const price = m.regularMarketPrice;
+  const prev = m.chartPreviousClose ?? m.previousClose;
+  const sessions = ['EQUITY', 'ETF', 'INDEX'].includes(m.instrumentType) && Number.isFinite(m.regularMarketTime);
+  return {
+    symbol,
+    name: m.shortName || m.longName || symbol,
+    price,
+    prevClose: prev ?? null,
+    ...(sessions && { lastClose: price, sessionTime: m.regularMarketTime, tzOffset: m.gmtoffset || 0 }),
+    change: prev ? ((price - prev) / prev) * 100 : null,
+    precision: Number.isInteger(m.priceHint) ? m.priceHint : 2,
+    exchange: m.fullExchangeName || m.exchangeName || '',
+  };
+}
+
+export function normalizeChart(json, tfCfg) {
   const res = json?.chart?.result?.[0];
   if (!res) throw Object.assign(new Error(json?.chart?.error?.description || 'No data'), { status: 404 });
 
@@ -265,7 +376,8 @@ function normalizeChart(json, tfCfg) {
 
   let bars = [];
   for (let i = 0; i < ts.length; i++) {
-    const o = q.open?.[i], h = q.high?.[i], l = q.low?.[i], c = q.close?.[i];
+    const o = q.open?.[i], h = q.high?.[i], l = q.low?.[i];
+    const c = q.close?.[i] ?? (tfCfg.daily && i === ts.length - 1 ? pendingClose(m, ts[i], tfCfg, off) : null);
     if (o == null || h == null || l == null || c == null) continue;
     let t = ts[i] + offsetAt(tz, ts[i], off);
     if (tfCfg.daily) t = Math.floor(t / DAY) * DAY;
@@ -372,7 +484,7 @@ async function yahooChart(symbol, tf, live, prepost = false, overnight = false, 
     return normalizeChart(minute, { spacing: 60, aggregate: size > 60 ? size : 0 });
   };
   if (fromMinutes && /^[A-Z.]{1,6}\d{6}[CP]\d{8}$/.test(symbol)) return minutes();
-  const json = await yahooGet(`/v8/finance/chart/${encodeURIComponent(symbol)}?${params}`, live ? 8000 : 60000);
+  const json = await withCloses(symbol, cfg, await yahooGet(`/v8/finance/chart/${encodeURIComponent(symbol)}?${params}`, live ? 8000 : 60000));
   const out = normalizeChart(json, { ...cfg, prepost: prepost && !cfg.daily });
   noteYahoo(symbol, cfg, prepost && !cfg.daily, out, live);
   if (fromMinutes && !out.bars.length && out.meta.type === 'OPTION') return { ...out, bars: (await minutes()).bars };
@@ -431,7 +543,7 @@ async function freshenTail(symbol, cfg, json, out, prepost) {
       interval: cfg.interval, includePrePost: prepost && !cfg.daily ? 'true' : 'false',
       period1: String(Math.floor(lastUtc - 10 * DAY)), period2: String(Math.floor(Date.now() / 60000) * 60),
     });
-    const fresh = normalizeChart(await yahooGet(`/v8/finance/chart/${encodeURIComponent(symbol)}?${p}`, 60000), { ...cfg, prepost: prepost && !cfg.daily });
+    const fresh = normalizeChart(await withCloses(symbol, cfg, await yahooGet(`/v8/finance/chart/${encodeURIComponent(symbol)}?${p}`, 60000)), { ...cfg, prepost: prepost && !cfg.daily });
     if (!fresh.bars.length || fresh.bars[fresh.bars.length - 1].time <= last.time) return out;
     return { ...out, bars: spliceFreshTail(out.bars, fresh.bars) };
   } catch {
@@ -773,20 +885,7 @@ async function yahooQuotes(symbols) {
   for (let i = 0; i < symbols.length; i += 20) chunks.push(symbols.slice(i, i + 20));
   const results = await Promise.allSettled(chunks.map(async (chunk) => {
     const json = await yahooGet(`/v7/finance/spark?symbols=${encodeURIComponent(chunk.join(','))}&range=1d&interval=1d`, 15000);
-    return (json.spark?.result || []).map((r) => {
-      const m = r.response?.[0]?.meta || {};
-      const price = m.regularMarketPrice;
-      const prev = m.chartPreviousClose ?? m.previousClose;
-      return {
-        symbol: r.symbol,
-        name: m.shortName || m.longName || r.symbol,
-        price,
-        prevClose: prev ?? null,
-        change: prev ? ((price - prev) / prev) * 100 : null,
-        precision: Number.isInteger(m.priceHint) ? m.priceHint : 2,
-        exchange: m.fullExchangeName || m.exchangeName || '',
-      };
-    });
+    return (json.spark?.result || []).map((r) => sparkQuote(r.symbol, r.response?.[0]?.meta));
   }));
   return results.flatMap((r) => (r.status === 'fulfilled' ? r.value : [])).filter((q) => Number.isFinite(q.price));
 }
@@ -1788,9 +1887,10 @@ function sendJson(res, status, body) {
   res.end(JSON.stringify(body));
 }
 
-async function handleApi(url, req, res) {
+async function handleApi(url, req, res, mcp) {
   const p = url.searchParams;
-  if (url.pathname === '/api/health') return sendJson(res, 200, { app: 'wickline', version: VERSION, features: ['yahoo', 'stream', 'universe', 'screener', 'stock-screener', 'news', 'calendar', 'cryptocap', 'vci', 'bitstamp', ...(history ? ['history'] : [])] });
+  if (url.pathname === '/api/health') return sendJson(res, 200, { app: 'wickline', version: VERSION, features: ['yahoo', 'stream', 'universe', 'screener', 'stock-screener', 'news', 'calendar', 'cryptocap', 'vci', 'bitstamp', ...(history ? ['history'] : []), ...(mcp ? ['mcp'] : [])] });
+  if (mcp && url.pathname.startsWith('/api/mcp/')) return mcp.handleHttp(url, req, res);
   if (url.pathname.startsWith('/api/history/')) return handleHistory(url, req, res);
   if (url.pathname === '/api/yahoo/stream') return handleStream(url, req, res);
   try {
@@ -1986,9 +2086,9 @@ async function serveFile(filePath, res) {
 }
 
 // Nothing a request does may stop the server: in the desktop app it runs inside the app itself.
-async function handleRequest(req, res) {
+async function handleRequest(req, res, mcp) {
   try {
-    await routeRequest(req, res);
+    await routeRequest(req, res, mcp);
   } catch {
     try {
       if (!res.headersSent) sendJson(res, 500, { error: 'Internal server error' });
@@ -1997,17 +2097,19 @@ async function handleRequest(req, res) {
   }
 }
 
-async function routeRequest(req, res) {
+async function routeRequest(req, res, mcp) {
   let url;
   try { url = new URL(req.url, `http://${req.headers.host || 'localhost'}`); } catch { return sendJson(res, 400, { error: 'Bad request' }); }
+  if (mcp && url.pathname === '/mcp') return mcp.handleHttp(url, req, res);
+  const mcpPost = mcp && req.method === 'POST' && url.pathname.startsWith('/api/mcp/');
   const historyPost = req.method === 'POST' && url.pathname.startsWith('/api/history/');
-  if (req.method !== 'GET' && !historyPost) { res.writeHead(405); return res.end(); }
+  if (req.method !== 'GET' && !historyPost && !mcpPost) { res.writeHead(405); return res.end(); }
   // A user script's import('/api/...') loads as a script (the worker's CSP allows this server's files).
   // The API answers fetches only; Sec-Fetch-Dest is set by the browser and a page can't change it.
   if (url.pathname.startsWith('/api/') && /^(script|worker|sharedworker|serviceworker)$/.test(req.headers['sec-fetch-dest'] || '')) {
     return sendJson(res, 403, { error: 'Forbidden' });
   }
-  if (url.pathname.startsWith('/api/')) return handleApi(url, req, res);
+  if (url.pathname.startsWith('/api/')) return handleApi(url, req, res, mcp);
 
   let rel;
   try { rel = decodeURIComponent(url.pathname === '/' ? '/index.html' : url.pathname); } catch { return sendJson(res, 400, { error: 'Bad path' }); }
@@ -2020,7 +2122,7 @@ async function routeRequest(req, res) {
  * Starts the server (also used by the desktop app). Resolves with the port it listens on.
  * dataDir: where downloaded history is kept (none: no downloaded history).
  */
-export function startServer({ port = PORT, host = HOST, dataDir = null } = {}) {
+export function startServer({ port = PORT, host = HOST, dataDir = null, mcp } = {}) {
   adrStore = new AdrStore({ dir: dataDir, load: fetchAdrRatios, ttl: ADR_TTL });
   adrWarmJob = null;
   replayAdrCache.clear();
@@ -2032,10 +2134,32 @@ export function startServer({ port = PORT, host = HOST, dataDir = null } = {}) {
   replayScreenerSeq++;
   if (dataDir && !cryptocap.file) cryptocap = new CryptocapStore({ dir: dataDir });
   if (dataDir && !history) history = new History({ dir: dataDir, sources: { yahoo: { first: async () => null, month: null } } });
+  let boundPort = 0;
+  const connectHost = host === '0.0.0.0' || host === '::' ? '127.0.0.1' : host;
+  // MCP is off by default: `mcp: true`, WICKLINE_MCP=1 or a saved enabled flag turn it on.
+  const envMcp = process.env.WICKLINE_MCP;
+  const initiallyEnabled = mcp === false || envMcp === '0' ? false
+    : mcp === true || envMcp === '1' ? true
+    : loadMcpEnabled(dataDir);
+  const mcpInstance = mcp !== false ? createMcp({
+    version: VERSION,
+    enabled: initiallyEnabled,
+    dataDir,
+    serverInfo: () => ({ host: connectHost, port: boundPort, pid: process.pid, version: VERSION, startedAt: Date.now() }),
+    getBaseUrl: () => `http://${connectHost}:${boundPort}`,
+  }) : null;
   return new Promise((resolve, reject) => {
-    const server = http.createServer(handleRequest);
+    const server = http.createServer((req, res) => handleRequest(req, res, mcpInstance));
     server.once('error', reject);
-    server.listen(port, host, () => resolve({ server, port: server.address().port }));
+    server.listen(port, host, () => {
+      boundPort = server.address().port;
+      if (mcpInstance) {
+        if (mcpInstance.enabled) mcpInstance.writeDiscovery();
+        server.once('close', () => mcpInstance.close());
+        process.once('exit', () => mcpInstance.close());
+      }
+      resolve({ server, port: boundPort, ...(mcpInstance ? { mcp: mcpInstance } : {}) });
+    });
   });
 }
 

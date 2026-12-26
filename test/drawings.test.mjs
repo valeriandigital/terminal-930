@@ -4,6 +4,7 @@ import assert from 'node:assert/strict';
 import { DrawingLayer, MAGNET_MODES, SYMBOL_SIZE, TOOLS, anchoredVwap, anchoredVwapDeviation, isSymbol } from '../public/js/drawings.js';
 import { avwapOf, AVWAP_DEFAULTS } from '../public/js/avwap-settings.js';
 import { vwapBands } from '../public/js/indicators.js';
+import { keepPoints, smoothStroke, strokeExtent, thinStroke } from '../public/js/pencil.js';
 
 let n = 0;
 const ok = (name, fn) => { fn(); n++; console.log(`  ok ${name}`); };
@@ -1024,6 +1025,140 @@ ok('Price Note renders the anchored price and custom description', () => {
   l._drawItem(ctx, d, { width: 800, height: 400 }, false);
   const labels = calls.filter(([name]) => name === 'fillText').map(([, value]) => value);
   assert.deepEqual(labels, ['70', 'Support']);
+});
+
+ok('hidden drawings cannot be seen, picked, dragged, erased or undone, and stay saved (#105)', () => {
+  const l = makeLayer();
+  const d = place(l, 'trend', { x: 100, y: 300 }, { x: 600, y: 300 });
+  l.addHorizontalLine(50);
+  const saved = JSON.stringify(l.items);
+  const target = (rec) => ({ useMediaCoordinateSpace: (f) => f({ context: rec.ctx, mediaSize: { width: 800, height: 600 } }) });
+  const strokes = () => { const r = recorder(); l._draw(target(r)); return r.calls.filter((c) => c[0] === 'stroke').length; };
+  assert.ok(strokes() > 0);
+  assert.equal(l.priceAxisViews().length, 1);
+  l.select(d.id);
+  l.setHidden(true);
+  assert.equal(l.selectedId, null);
+  assert.equal(strokes(), 0);
+  assert.equal(l.priceAxisViews().length, 0, 'no price tag either');
+  assert.equal(l.hitTest(300, 300), null);
+  assert.equal(l.beginDrag(300, 300), false);
+  assert.equal(l.eraseAt(300, 300), null);
+  assert.deepEqual([l.canUndo, l.undo(), l.canRedo], [false, false, false]);
+  assert.equal(JSON.stringify(l.items), saved);
+  l.setHidden(false);
+  assert.equal(l.hitTest(300, 300), d.id);
+  assert.equal(l.priceAxisViews().length, 1);
+  assert.equal(l.canUndo, true);
+});
+
+ok('picking a drawing tool or adding a line shows hidden drawings again', () => {
+  const l = makeLayer();
+  let shown = 0;
+  l.onReveal = () => shown++;
+  l.setHidden(true);
+  l.setTool('cursor');
+  assert.deepEqual([l.hidden, shown], [true, 0]);
+  l.setTool('trend');
+  assert.deepEqual([l.hidden, shown, l.tool], [false, 1, 'trend']);
+  l.handleClick({ point: { x: 100, y: 300 } });
+  l.setHidden(true);
+  assert.deepEqual([l.pending, l.tool], [null, 'cursor'], 'a drawing being placed is dropped');
+  assert.ok(l.addHorizontalLine(50));
+  assert.deepEqual([l.hidden, shown], [false, 2]);
+});
+
+ok('a pencil stroke keeps its corners and drops the points between them', () => {
+  const line = Array.from({ length: 50 }, (_, i) => [i, 0]);
+  assert.deepEqual(keepPoints(line), [0, 49]);
+  const corner = [...line, ...Array.from({ length: 50 }, (_, i) => [49, i + 1])];
+  assert.deepEqual(keepPoints(corner), [0, 49, 99]);
+  assert.deepEqual(keepPoints([[1, 1]]), [0]);
+  const wild = Array.from({ length: 4000 }, (_, i) => [i, (i * 7919) % 97]);
+  assert.ok(thinStroke(wild).length <= 800, 'never more than the maximum');
+  const smooth = smoothStroke([[0, 0], [1, 1], [2, 0]]);
+  assert.deepEqual([smooth[0], smooth[2]], [[0, 0], [2, 0]], 'the ends stay');
+  assert.equal(strokeExtent([[0, 0], [3, 8]]), 8);
+});
+
+ok('the pencil draws by dragging, stays active, and its stroke moves as one', () => {
+  const l = makeLayer();
+  l.setTool('pencil');
+  assert.equal(l.beginStroke(100, 100), true);
+  for (let i = 1; i <= 40; i++) l.strokeTo(100 + i * 5, 100 + Math.round(60 * Math.sin(i / 6)));
+  l.endStroke();
+  assert.deepEqual([l.items.length, l.items[0].type, l.tool], [1, 'pencil', 'pencil']);
+  assert.ok(l.items[0].pts.length > 2 && l.items[0].pts.length < 41);
+  l.beginStroke(300, 300); l.endStroke();
+  assert.equal(l.items.length, 1, 'a press without a move draws nothing');
+  l.setTool('cursor');
+  const before = structuredClone(l.items[0].pts);
+  assert.equal(l.beginDrag(100, 100), true);
+  l.dragMove(150, 130); l.endDrag();
+  const after = l.items[0].pts;
+  assert.equal(after.length, before.length);
+  assert.ok(after.every((p, i) => p[0] - before[i][0] === 5000 && Math.abs(p[1] - before[i][1] + 3) < 1e-9));
+  l.undo();
+  assert.deepEqual(l.items[0].pts, before);
+});
+
+// An indicator pane 0-100 over 200 px: y = (100 - value) * 2.
+const RSI = { series: { coordinateToPrice: (y) => 100 - y / 2, priceToCoordinate: (v) => (100 - v) * 2 }, format: (v) => v.toFixed(2) };
+function paneLayer() {
+  const l = makeLayer();
+  l.paneScale = (key) => (key === 'rsi' ? RSI : null);
+  return l;
+}
+
+ok('a drawing started on an indicator pane keeps that pane and its values (#87)', () => {
+  const l = paneLayer();
+  l.setTool('trend');
+  l.handleClick({ point: { x: 100, y: 60, pane: 'rsi' } });
+  l.handleClick({ point: { x: 300, y: 80, pane: null } });
+  assert.ok(l.pending, 'a click on another pane does not finish it');
+  l.handleClick({ point: { x: 300, y: 80, pane: 'rsi' } });
+  const [d] = l.items;
+  assert.deepEqual([d.pane, d.p1.price, d.p2.price], ['rsi', 70, 60]);
+  l.setTool('hline');
+  l.handleClick({ point: { x: 100, y: 300, pane: null } });
+  assert.ok(!('pane' in l.items[1]), 'price drawings are saved as before');
+});
+
+ok('selecting and dragging use the scale of the pane under the pointer', () => {
+  const l = paneLayer();
+  l.items = [{ id: 'r', type: 'hline', color: '#fff', pane: 'rsi', p1: { time: 1000, price: 70 }, p2: { time: 1000, price: 70 } },
+    { id: 'p', type: 'hline', color: '#fff', p1: { time: 1000, price: 94 }, p2: { time: 1000, price: 94 } }]; // both at y = 60
+  l._changed(true);
+  assert.equal(l.hitTest(200, 60), 'p');
+  assert.equal(l.hitTest(200, 60, { pane: 'rsi' }), 'r');
+  assert.equal(l.hitTest(200, 60, { pane: 'macd' }), null, 'a pane that is not on the chart has nothing');
+  assert.equal(l.beginDrag(200, 60, 'rsi'), true);
+  l.dragMove(200, 80); l.endDrag();
+  assert.deepEqual(l.items.map((d) => d.p1.price), [60, 94]);
+  l.undo();
+  assert.deepEqual(l.items.map((d) => d.p1.price), [70, 94]);
+  l.items[0].locked = true;
+  assert.equal(l.eraseAt(200, 60, new Set(), 'rsi'), null, 'a locked one stays');
+});
+
+ok('each pane shows only its own price tags', () => {
+  const l = paneLayer();
+  l.items = [{ id: 'r', type: 'hline', color: '#fff', pane: 'rsi', p1: { time: 1000, price: 70 }, p2: { time: 1000, price: 70 } },
+    { id: 'p', type: 'hline', color: '#fff', p1: { time: 1000, price: 94 }, p2: { time: 1000, price: 94 } }];
+  l._changed(false);
+  assert.deepEqual(l.priceAxisViews().map((v) => v.text()), ['94']);
+  assert.deepEqual(l.axisViews('rsi').map((v) => v.text()), ['70.00']);
+  assert.equal(l.axisViews('macd').length, 0);
+});
+
+ok('position, VWAP and volume tools do nothing on an indicator pane but say so', () => {
+  for (const tool of ['long', 'short', 'avwap', 'vprofile']) {
+    const l = paneLayer(), said = [];
+    l.onPriceOnly = (x) => said.push(x);
+    l.setTool(tool);
+    l.handleClick({ point: { x: 100, y: 60, pane: 'rsi' } });
+    assert.deepEqual([l.items.length, l.pending, said], [0, null, [tool]]);
+  }
 });
 
 console.log(`drawings: ${n} checks passed`);

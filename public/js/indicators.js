@@ -176,9 +176,9 @@ export function linreg(src, len, offset = 0) {
 }
 
 export function hma(src, len) {
-  const half = wma(src, Math.max(1, Math.round(len / 2)));
+  const half = wma(src, Math.max(1, Math.floor(len / 2)));
   const full = wma(src, len);
-  return wma(half.map((v, i) => 2 * v - full[i]), Math.max(1, Math.round(Math.sqrt(len))));
+  return wma(half.map((v, i) => 2 * v - full[i]), Math.max(1, Math.floor(Math.sqrt(len))));
 }
 
 export function dema(src, len) {
@@ -1085,8 +1085,9 @@ export const INDICATORS = {
     name: t('ind.supertrend.name'), short: 'Supertrend', description: t('ind.supertrend.desc'), category: 'Trend', overlay: true,
     params: [P('length', t('ind.p.lengthOf', { name: 'ATR' }), 10), P('factor', t('ind.p.factor'), 3, 0.1, 20, 0.1)],
     plots: [
-      { key: 'up', title: t('ind.plot.upTrend'), color: UP, optional: true },
-      { key: 'down', title: t('ind.plot.downTrend'), color: DOWN, optional: true },
+      // optional: a side without a value is left out of the legend; breaks: its line stops there.
+      { key: 'up', title: t('ind.plot.upTrend'), color: UP, optional: true, breaks: true },
+      { key: 'down', title: t('ind.plot.downTrend'), color: DOWN, optional: true, breaks: true },
     ],
     calc: (bars, p) => {
       const { value, direction } = supertrend(bars, p.factor, p.length);
@@ -1288,8 +1289,8 @@ export const INDICATORS = {
     plots: [{ key: 'cmo', title: 'CMO', color: '#4FA3F7' }],
     calc: (bars, p) => {
       const ch = change(source(bars));
-      const su = sum(ch.map((v) => (v > 0 ? v : 0)), p.length), sd = sum(ch.map((v) => (v < 0 ? -v : 0)), p.length);
-      return { cmo: su.map((u, i) => (u + sd[i] ? (100 * (u - sd[i])) / (u + sd[i]) : 0)) };
+      const su = sum(ups(ch), p.length), sd = sum(downs(ch), p.length);
+      return { cmo: su.map((u, i) => (!isNum(u) ? NaN : u + sd[i] ? (100 * (u - sd[i])) / (u + sd[i]) : 0)) };
     },
   },
   fisher: {

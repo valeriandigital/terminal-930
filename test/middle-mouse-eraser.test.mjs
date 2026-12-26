@@ -7,7 +7,8 @@ let n = 0;
 const ok = (name, fn) => { fn(); n++; console.log(`  ok ${name}`); };
 const point = (x, y) => ({ time: x * 100, price: 100 - y / 10 });
 const drawing = (id, type = 'vline', x = 200, y = 300) => ({ id, type, color: '#4FA3F7',
-  p1: point(x, y), p2: point(x + 200, y + 200), p3: point(x, y - 200) });
+  p1: point(x, y), p2: point(x + 200, y + 200), p3: point(x, y - 200),
+  ...(type === 'pencil' && { pts: [[x * 100, 100 - y / 10], [(x + 200) * 100, 100 - (y + 200) / 10]] }) });
 function layer() {
   const result = new DrawingLayer({ formatPrice: String });
   result.attached({ chart: { timeScale: () => ({ coordinateToLogical: (x) => x / 10, logicalToCoordinate: (x) => x * 10, width: () => 800 }) },
@@ -35,6 +36,14 @@ ok('one hit removes only the visually topmost eligible object, preserving normal
   assert.equal(l.hitTest(200,300), 'lower', 'ordinary selection still prefers the closest line');
   assert.equal(l.eraseAt(200,300), 'upper', 'eraser prefers the last drawn matching object');
   assert.deepEqual(l.items.map(d=>d.id), ['lower']);
+});
+
+ok('a sweep erases only on the pane it moves over', () => {
+  const l = layer();
+  l.paneScale = (key) => (key === 'rsi' ? { series: l.series, format: String } : null);
+  l.items = [drawing('price'), { ...drawing('rsi'), pane: 'rsi' }];
+  assert.deepEqual(eraseAlong(l, { x: 100, y: 400, pane: 'rsi' }, { x: 300, y: 400, pane: 'rsi' }, new Set()), ['rsi']);
+  assert.deepEqual(l.items.map((d) => d.id), ['price']);
 });
 
 ok('locked drawings are skipped, including above another eligible drawing', () => {

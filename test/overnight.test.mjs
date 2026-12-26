@@ -165,7 +165,7 @@ test('chart: overnight bars that arrive after live candles fill the gap (only wh
   const m = (t, v = 1) => bar(t, 0, { volume: v });
   const run = (lateBars) => {
     // History to 6:37, then candles from live trades at 6:53 and 6:54; the refresh brings 6:30-6:41.
-    const view = Object.assign(Object.create(proto), { bars: [m(630), m(636), m(637), m(653, 0), m(654, 0)], feed: { lateBars }, tf: { sec: 60 }, state: {}, lastTickAt: 0, renders: 0, renderAll() { this.renders++; }, markDirty() {} });
+    const view = Object.assign(Object.create(proto), { bars: [m(630), m(636), m(637), m(653, 0), m(654, 0)], feed: { lateBars }, tf: { sec: 60 }, state: {}, lastTickAt: 0, tickBars: new Set(), renders: 0, renderAll() { this.renders++; }, markDirty() {} });
     view.applyBars([630, 636, 637, 638, 639, 640, 641].map((t) => m(t, 5)));
     return view;
   };

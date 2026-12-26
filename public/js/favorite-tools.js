@@ -12,7 +12,7 @@ export const DEFAULT_POSITION = { x: 16, y: 64 };
 /** Only drawing tools (not the cursor or actions); keep their saved order, without repeats. */
 export function cleanFavorites(value) {
   return [...new Set((Array.isArray(value) ? value : []).filter((id) => (
-    typeof id === 'string' && Object.hasOwn(TOOLS, id) && TOOLS[id].points > 0
+    typeof id === 'string' && Object.hasOwn(TOOLS, id) && id !== 'cursor'
   )))];
 }
 

@@ -190,7 +190,7 @@ await runRange.call(tester);
 check('range cache retains bars metadata on rerun', () => { assert.equal(call[2].meta.tzOffset, -14400); assert.equal(loads, 1); });
 const tick = method('public/js/chart-view.js', 'applyTick', '\n  /** Official bars', {});
 check('live tick UTC is retained at the actual new bar bucket', () => {
-  const v = { bars: [{ ...bars[0], time: 100 }], tf: { sec: 60 }, meta: { tzOffset: 28800 }, bucketFor: () => 160, markDirty() {} };
+  const v = { bars: [{ ...bars[0], time: 100 }], tf: { sec: 60 }, meta: { tzOffset: 28800 }, tickBars: new Set(), bucketFor: () => 160, markDirty() {} };
   tick.call(v, { time: 170, utcTime: 1000, price: 2 });
   assert.equal(v.bars[1].time, 160); assert.equal(v.bars[1].utcTime, 990);
 });

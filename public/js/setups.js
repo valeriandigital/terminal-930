@@ -115,7 +115,9 @@ export const EXPORTED = Object.freeze({
   'wickline.drawingTemplates': listOf(template),
   'wickline.drawingDefaults': object, // each tool's style goes through cleanStyle on load
   'wickline.symbolSize': finite,
+  'wickline.paneSize': (v) => (Number.isFinite(v) && v >= 0.02 && v <= 20 ? v : BAD), // height of a new indicator's pane
   'wickline.magnet': text(16),
+  'wickline.drawingsHidden': bool,
   'wickline.toolGroups': stringMap,
   'wickline.favoriteTools': listOf(text(32)),
   'wickline.tfFavorites': listOf(text(16)),
@@ -136,8 +138,10 @@ export const EXPORTED = Object.freeze({
       .filter((key) => typeof v[key] === 'boolean').map((key) => [key, v[key]]));
   },
   'wickline.screenerReplayResolution': oneOf('1m', '5m'),
+  'wickline.rangeBar': bool,
   'wickline.extHours': bool,
   'wickline.overnight': bool,
+  'wickline.sessionShade': bool,
 });
 const cleanDrawings = listOf(drawing);
 

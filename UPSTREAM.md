@@ -14,6 +14,8 @@ The current Terminal 930 history records that upstream commit as a parent. New u
 
 The script API compatibility version is tracked separately in `public/js/script-version.js`. Change it only when the matching Wickline scripting API changes are actually integrated and tested.
 
+Candidate update for review: Wickline `0.1.31` (`4778e478ab10ae72c0f67db1cb9a124f99da699a`). The confirmed baseline above stays at 0.1.28 until validation is complete. The scripting compatibility version is unchanged: no scripting API version change was introduced by these upstream commits.
+
 ## Updating from Wickline
 
 Add the upstream remote once:

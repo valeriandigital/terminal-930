@@ -1,17 +1,17 @@
-// The settings panel of a Fibonacci retracement: edit the levels (value, color, on/off, add, remove) and
+// The settings panel of the Fibonacci tools: edit the levels (value, color, on/off, add, remove) and
 // the options (trend line, labels, background, extending the lines, log scale). It only shows and edits;
 // the rules and the saved shape live in fib.js, and chart-view.js decides where the result is stored.
 
 import { t } from './i18n.js';
-import { addLevel, fibOf, formatLevel, FIB_LIMITS, parseLevel, removeLevel, setLevel, setOption } from './fib.js';
+import { addLevel, fibOf, formatLevel, FIB_LIMITS, FIB_TYPES, parseLevel, removeLevel, setLevel, setOption } from './fib.js';
 
 /** Options in the order the panel lists them, with the text key of each. */
 const OPTION_ROWS = [
   ['trend', 'fib.trend'], ['showLevel', 'fib.showLevel'], ['showPrice', 'fib.showPrice'], ['fill', 'fib.fill'],
-  ['extendLeft', 'fib.extendLeft'], ['extendRight', 'fib.extendRight'], ['log', 'fib.log'],
+  ['extendLeft', 'fib.extendLeft'], ['extendRight', 'fib.extendRight'], ['reverse', 'fib.reverse'], ['log', 'fib.log'],
 ];
 
-const panel = { el: null, id: null, cfg: null, onChange: null, onReset: null };
+const panel = { el: null, id: null, type: 'fib', cfg: null, onChange: null, onReset: null };
 
 const levelRow = (l, i) => `
   <div class="fib-row" data-i="${i}">
@@ -24,12 +24,12 @@ const levelRow = (l, i) => `
 function render() {
   const { cfg } = panel;
   panel.el.innerHTML = `
-    <div class="pop-title">${t('draw.tool.fib')}</div>
+    <div class="pop-title">${t(`draw.tool.${panel.type}`)}</div>
     <div class="pop-section">${t('fib.levels')}</div>
     <div class="fib-levels">${cfg.levels.map(levelRow).join('')}</div>
     <button class="btn-ghost fib-add" data-fib="add"${cfg.levels.length >= FIB_LIMITS.maxLevels ? ' disabled' : ''}>+ ${t('fib.addLevel')}</button>
     <div class="pop-section"></div>
-    ${OPTION_ROWS.map(([key, text]) => `
+    ${OPTION_ROWS.filter(([key]) => FIB_TYPES[panel.type].options.includes(key)).map(([key, text]) => `
       <label class="pop-field"${key === 'log' ? ` title="${t('fib.logHint')}"` : ''}><span>${t(text)}</span>
         <input type="checkbox" data-fib="opt" data-key="${key}"${cfg[key] ? ' checked' : ''}>
       </label>`).join('')}
@@ -81,7 +81,7 @@ function ensurePanel() {
       last?.focus();
       last?.select();
     } else if (what === 'reset') {
-      panel.cfg = fibOf({});
+      panel.cfg = fibOf({ type: panel.type });
       panel.onReset?.();
       render();
     }
@@ -101,6 +101,7 @@ function ensurePanel() {
 export function openFibPanel(anchor, drawing, { onChange, onReset }) {
   ensurePanel();
   panel.id = drawing.id;
+  panel.type = drawing.type;
   panel.cfg = fibOf(drawing);
   panel.onChange = onChange;
   panel.onReset = onReset;

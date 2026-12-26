@@ -2,13 +2,16 @@
 // (watchlist, markets, alerts), search, indicators dialog, script editor, pop-out windows
 // and keyboard shortcuts. Each chart is a ChartView.
 
-import { parseSymbol, displayTicker, SOURCES, loadUniverse, extendedHours, overnightHours, prefetchYahooChart, prefetchReplayChart } from './datafeed.js';
+import { parseSymbol, displayTicker, SOURCES, loadUniverse, extendedHours, overnightHours, prefetchYahooChart, prefetchReplayChart, usNames } from './datafeed.js';
 import { prefetchTradingData } from './custom/trading-hud.js';
 import { tfById, tfIdOf } from './timeframes.js';
 import { TimeframeBar, IntervalBox } from './timeframe-ui.js';
+import { ScaleMenu } from './scale-menu.js';
 import { INDICATORS, CATEGORIES, categoryLabel } from './indicators.js';
+import { POPULAR, rankIndicators } from './indicator-search.js';
 import {
   ChartView, normalizeChartState, cloneChartState, closeSettings, settingsOpen, CHART_TYPES, templates,
+  setSessionShade,
 } from './chart-view.js';
 import { indicatorTemplateOf, indicatorsFromTemplate, layoutSnapshot } from './templates.js';
 import { savedListHtml, bindSavedList } from './saved-list.js';
@@ -40,7 +43,7 @@ import {
   loadCommunity, communityHtml, communityCount, communityEntry, installedCopy, installCommunity, fetchCommunityCode,
   setCommunityView, likeUrl, isOfficial, authorLabel,
 } from './community.js';
-import { settings, apiUrl, dataMode, appVersion } from './env.js';
+import { settings, apiUrl, dataMode, appVersion, hasMcp } from './env.js';
 import { downloadFile } from './csv.js';
 import { collectSetups, setupsFile, setupsFileName, readSetupsFile, replaceSetups, isSetupKey, SETUPS_MAX_BYTES } from './setups.js';
 import { blockWrites, writeBlocked } from './storage-lock.js';
@@ -51,12 +54,13 @@ import { tzOffset } from './tz.js';
 import { tdCheckKey } from './twelvedata.js';
 import { checkForUpdate } from './update.js';
 import { initHistoryUI, openHistorySettings } from './history-ui.js';
+import { createMcpBridge, mcpEnabled, setMcpEnabled, mcpSetupText } from './mcp-bridge.js';
 import { Screener } from './screener.js';
 import { NewsPanel } from './news.js';
 import { TradingPanel } from './trading.js';
 import { HeatmapPanel, groupName as sectorName } from './heatmap.js';
 import { OptionsPanel } from './options.js';
-import { $, esc, store, formatNumber, smartDecimals, fixed } from './util.js';
+import { $, esc, store, formatNumber, smartDecimals, fixed, copyText } from './util.js';
 import { initThemedSelects } from './themed-select.js';
 import { drawingKeyAction } from './key-actions.js';
 import { t, lang, locale, applyI18n, LANGUAGES, savedLang, setLang } from './i18n.js';
@@ -100,6 +104,10 @@ const TOOL_ICONS = {
   text: svg(`<path d="M6 6h12M12 6v13" ${S}/>`),
   priceNote: svg(`<path d="M4 5h16v12H9l-5 4z" ${S}/><path d="M8 9h8M8 13h5" ${S}/>`),
   fib: svg(`<path d="M3 5h18M3 9.5h18M3 13h18M3 19h18" ${S}/>`),
+  // Trend-based extension: the A-B-C move, with levels projected beside it.
+  fibext: svg(`<path d="M3 20L8 9l4 6" ${S}/><path d="M14 15h7M14 10h7M14 4h7" ${S}/>`),
+  fibchannel: svg(`<path d="M3 13L13 3M5.5 16.5L16.5 5.5M7.5 18.5L18.5 7.5M11 21L21 11" ${S}/>`),
+  pencil: svg(`<path d="M4 20l1.2-4.6L16.4 4.2a1.9 1.9 0 0 1 2.7 0l.7.7a1.9 1.9 0 0 1 0 2.7L8.6 18.8z" ${S}/><path d="M14.4 6.2l3.4 3.4" ${S}/>`),
   measure: svg(`<path d="M4 20L20 4M4 14v6h6M20 10V4h-6" ${S}/>`),
   long: svg(`<rect x="4" y="4" width="16" height="8" ${S}/><rect x="4" y="12" width="16" height="6" ${S} stroke-dasharray="2 2"/><path d="M12 9V6" ${S}/>`),
   // Anchored VWAP: a pin at the anchor and the average curving away from it.
@@ -117,15 +125,19 @@ const magnetIcon = (mode) => svg(`<path d="M7 9v2a5 5 0 0 0 10 0V9" stroke="curr
     + (mode === 'strong' ? '<circle cx="14.5" cy="20.5" r="1.4" fill="currentColor"/>' : '')));
 const MAGNET_LABEL = { off: t('app.tool.magnetOff'), weak: t('app.tool.magnetWeak'), strong: t('app.tool.magnetStrong') };
 let magnetMode = MAGNET_MODES.includes(store.get('magnet', 'off')) ? store.get('magnet', 'off') : 'off';
-const TOOL_KEYS = { trend: 'Alt+T', hline: 'Alt+H', vline: 'Alt+V', rect: 'Alt+R', fib: 'Alt+F', channel: 'Alt+C', measure: 'Alt+M', text: 'Alt+X', avwap: 'Alt+W', vprofile: 'Alt+P', arrowUp: 'Alt+↑', arrowDown: 'Alt+↓' };
+// Hide button: an eye, struck through while every drawing is hidden.
+const hideIcon = (hidden) => svg(`<path d="M2.5 12s3.5-6.5 9.5-6.5 9.5 6.5 9.5 6.5-3.5 6.5-9.5 6.5S2.5 12 2.5 12z" ${S}/><circle cx="12" cy="12" r="2.8" ${S}/>${hidden ? `<path d="M4 20L20 4" ${S}/>` : ''}`);
+let drawingsHidden = store.get('drawingsHidden', false) === true;
+const TOOL_KEYS = { trend: 'Alt+T', hline: 'Alt+H', vline: 'Alt+V', rect: 'Alt+R', fib: 'Alt+F', channel: 'Alt+C', measure: 'Alt+M', text: 'Alt+X', avwap: 'Alt+W', vprofile: 'Alt+P', pencil: 'Alt+D', arrowUp: 'Alt+↑', arrowDown: 'Alt+↓' };
 const TOOL_GROUPS = [
   { id: 'cursor', tools: ['cursor'] },
   { id: 'lines', tools: ['trend', 'ray', 'extended', 'arrow', 'channel'] },
+  { id: 'pencil', tools: ['pencil'] },
   { id: 'levels', tools: ['hline', 'hray', 'vline', 'avwap'] },
   { id: 'volume', tools: ['vprofile'] },
   { id: 'shapes', tools: ['rect', 'text', 'priceNote'] },
   { id: 'symbols', tools: ['arrowUp', 'arrowDown'] },
-  { id: 'fib', tools: ['fib', 'measure'] },
+  { id: 'fib', tools: ['fib', 'fibext', 'fibchannel', 'measure'] },
   { id: 'positions', tools: ['long', 'short'] },
 ];
 
@@ -152,7 +164,10 @@ const b64decode = (b) => new TextDecoder().decode(Uint8Array.from(atob(b), (c) =
 // ---------------------------------------------------------------------------
 
 function applyHash(state, hash) {
-  if (hash.get('s')) state.symbol = hash.get('s');
+  if (hash.get('s')) {
+    if (hash.get('s') !== state.symbol) Object.assign(state, { lockScale: false, lockRange: null }); // the saved lock is the other symbol's price range
+    state.symbol = hash.get('s');
+  }
   if (tfIdOf(hash.get('tf'))) state.tf = tfIdOf(hash.get('tf')); // any timeframe: 45m, 4h, 1D…
 }
 
@@ -322,7 +337,10 @@ function createView(state) {
     onCrosshair: syncCrosshair,
     onSymbol: (x, full) => chartChanged('symbol', x, full),
     onTimeframe: (x, tf) => chartChanged('interval', x, tf),
+    onScaleMenu: (x, px, py) => { setActive(x); scaleMenu.openAt(px, py); },
     onToolChange: (x, tool) => { if (x === activeView) setToolUI(tool); },
+    onPriceOnlyTool: (x, tool) => toast(t('draw.priceOnly', { tool: TOOLS[tool].label })),
+    onDrawingsReveal: () => setDrawingsHidden(false),
     onDrawingHistory: (x) => { if (x === activeView) syncDrawingHistory(); },
     onMaximize: (x) => setMaximized(maximized === x ? null : x),
     onPopout: popout,
@@ -628,7 +646,7 @@ const topbar = $('.topbar');
 const HEADER_STEPS = ['hdr-1', 'hdr-2', 'hdr-3', 'hdr-4', 'hdr-5', 'hdr-6'];
 // If icons alone still don't fit, these move into the "⋯" menu, right-most first. The symbol,
 // timeframes and chart type always stay on the bar.
-const OVERFLOW = ['wl-btn', 'shot-btn', 'pop-btn', 'theme-btn', 'appearance-btn', 'settings-btn', 'log-btn', 'ext-btn',
+const OVERFLOW = ['wl-btn', 'shot-btn', 'pop-btn', 'theme-btn', 'appearance-btn', 'settings-btn', 'ext-btn',
   'redo-btn', 'undo-btn',
   'layout-btn', 'alert-btn', 'tr-btn', 'rp-btn', 'st-btn', 'op-btn', 'nw-btn', 'hm-btn', 'sc-btn', 'ed-btn', 'ind-btn', 'compare-btn'];
 const moreBtn = $('#more-btn');
@@ -719,7 +737,21 @@ function syncHeader() {
   $('#night-btn').classList.toggle('on', extendedHours.on && overnightHours.on);
   $('#chart-type').value = v.state.chartType;
   queueMicrotask(fitHeader);
-  $('#log-btn').classList.toggle('on', v.state.logScale);
+  // Show the mode actually applied: with compare symbols the scale is percent
+  // regardless of the stored choice (see ChartView.scaleModeApplied).
+  const mode = v.scaleModeApplied ? v.scaleModeApplied() : (v.state.scaleMode || 'normal');
+  for (const b of $('#scale-seg').querySelectorAll('[data-scale]')) {
+    const on = b.dataset.scale === (mode === 'normal' ? 'auto' : mode);
+    b.classList.toggle('on', on);
+    b.setAttribute('aria-pressed', String(on));
+  }
+  const l = v.state.lines || {};
+  $('#scale-opts').classList.toggle('on', !!(v.state.invertScale || v.state.lockScale || l.prevClose || l.dayHL || l.visibleHL || v.state.countdown === false));
+  for (const b of $('#range-row').querySelectorAll('[data-range]')) {
+    const on = b.dataset.range === v.range;
+    b.classList.toggle('on', on);
+    b.setAttribute('aria-pressed', String(on));
+  }
   $('#rp-btn').classList.toggle('on', !!(v.replay || v.replayPick));
   $('#rp-btn').title = v.replay || v.replayPick ? t('app.hdr.rpExit') : t('app.hdr.rpTip');
   const src = SOURCES[v.source];
@@ -738,6 +770,7 @@ function syncHeader() {
 // ---------------------------------------------------------------------------
 
 let modeNow = null;
+let mcpBridge = null;
 const IS_DESKTOP = navigator.userAgent.includes('Electron');
 const settingsModal = $('#settings-modal');
 
@@ -772,6 +805,8 @@ window.addEventListener('wickline:alpaca', () => {
 
 function openSettings() {
   openHistorySettings(); // downloaded history: only with the app's own server
+  $('#set-mcp').hidden = !hasMcp(); // local MCP server: only with the app's own server
+  if (hasMcp()) mcpEnabled().then((on) => { $('#set-mcp-on').checked = on; $('#set-mcp-copy').hidden = !on; });
   $('#set-lang').value = savedLang() ?? '';
   const tz = $('#set-tz');
   tz.value = settings.chartTimeZone;
@@ -788,6 +823,7 @@ function openSettings() {
   $('#set-session-open').checked = customTradingSettings.sessionOpenLines;
   $('#set-trading-hud').checked = customTradingSettings.tradingHud;
   $('#set-earnings-events').checked = customTradingSettings.earningsEvents;
+  $('#set-range-bar').checked = settings.rangeBar;
   $('#set-td-key').value = settings.tdKey;
   $('#set-td-rate').value = settings.tdRate;
   $('#set-api').value = settings.apiBase;
@@ -886,6 +922,8 @@ settingsModal.addEventListener('mousedown', (e) => { if (e.target === settingsMo
 settingsModal.querySelector('.close').addEventListener('click', () => { settingsModal.hidden = true; });
 settingsModal.addEventListener('keydown', (e) => { if (e.key !== 'Escape') e.stopPropagation(); }); // Escape reaches the key handler, which closes it
 // A pop-out or another window changed the chart clock: reload it the way this window does after saving.
+$('#range-row').hidden = !settings.rangeBar;
+addEventListener('storage', (e) => { if (e.key === 'wickline.rangeBar') $('#range-row').hidden = !settings.rangeBar; });
 addEventListener('storage', (e) => { if (e.key === 'wickline.chartTimeZone' || e.key === 'wickline.futureBars') location.reload(); });
 $('#set-test').addEventListener('click', async () => {
   const status = $('#set-status');
@@ -917,6 +955,7 @@ $('#settings-form').addEventListener('submit', async (e) => {
     tradingHud: $('#set-trading-hud').checked,
     earningsEvents: $('#set-earnings-events').checked,
   });
+  settings.set('rangeBar', $('#set-range-bar').checked);
   setLang($('#set-lang').value || null); // '' = follow the system
   settingsModal.hidden = true;
   location.reload(); // simplest way to reconnect every chart with the new sources
@@ -1021,7 +1060,35 @@ function toast(msg, ms = 2400) {
 }
 
 $('#chart-type').addEventListener('change', (e) => activeView?.setChartType(e.target.value));
-$('#log-btn').addEventListener('click', () => activeView?.setLogScale(!activeView.state.logScale));
+// Price scale (js/scale-menu.js): the footer's mode buttons and full menu, also on a right click
+// on the price axis (the view's onScaleMenu hook below opens it there).
+const scaleMenu = new ScaleMenu({
+  // The menu checks the applied mode, so a compare chart shows Percent forced.
+  getState: () => {
+    const v = activeView;
+    if (!v) return {};
+    return { ...v.state, scaleMode: v.scaleModeApplied ? v.scaleModeApplied() : v.state.scaleMode };
+  },
+  onPick: (id) => activeView?.setScaleOption(id),
+  button: $('#scale-opts'),
+});
+$('#scale-seg').addEventListener('click', (e) => {
+  const b = e.target.closest('[data-scale]');
+  if (b) activeView?.setScaleOption(b.dataset.scale);
+});
+$('#scale-opts').addEventListener('click', (e) => {
+  e.stopPropagation();
+  if (scaleMenu.isOpen) { scaleMenu.close(); return; }
+  const r = $('#scale-opts').getBoundingClientRect();
+  scaleMenu.openAt(r.left, r.top);
+});
+// Quick ranges in the footer: one-shot zooms of the active chart (the button shows it's loading).
+$('#range-row').addEventListener('click', async (e) => {
+  const b = e.target.closest('[data-range]');
+  if (!b || !activeView) return;
+  b.classList.add('busy');
+  try { await activeView.showRange(b.dataset.range); } finally { b.classList.remove('busy'); }
+});
 $('#undo-btn').addEventListener('click', () => activeView?.undoDrawing());
 $('#redo-btn').addEventListener('click', () => activeView?.redoDrawing());
 $('#shot-btn').addEventListener('click', () => activeView?.screenshot());
@@ -1057,8 +1124,11 @@ function renderAppearance() {
   $('#appear-reset').hidden = !custom;
   const p = palette(mode);
   let group = '';
+  const shade = store.get('sessionShade', false);
   $('#appear-fields').innerHTML = FIELDS.map((f) => {
-    const head = f.group !== group ? `<div class="appear-group">${esc((group = f.group))}</div>` : '';
+    let head = f.group !== group ? `<div class="appear-group">${esc((group = f.group))}</div>` : '';
+    if (f.key === 'preMarket') head += `<label class="appear-check"><input type="checkbox" id="appear-shade"${shade ? ' checked' : ''}><span>${esc(t('theme.sessionShade'))}</span></label>`;
+    if (f.session && !shade) return head;
     return `${head}<label class="appear-field"><input type="color" data-key="${f.key}" value="${p[f.key]}"><span>${esc(f.label)}</span>
       <code>${p[f.key]}</code></label>`;
   }).join('');
@@ -1079,9 +1149,15 @@ $('#appear-fields').addEventListener('input', (e) => {
   setColor(key, e.target.value, { live: true }); // charts follow a moment after the picker stops moving
   e.target.parentElement.querySelector('code').textContent = e.target.value.toUpperCase();
 });
-$('#appear-fields').addEventListener('change', () => renderAppearance());
+$('#appear-fields').addEventListener('change', (e) => {
+  const shade = e.target.id === 'appear-shade';
+  if (shade) { store.set('sessionShade', e.target.checked); setSessionShade(e.target.checked); }
+  renderAppearance();
+  if (shade) $('#appear-shade').focus();
+});
 $('#appear-mode-switch').addEventListener('click', () => applyTheme(currentMode() === 'light' ? 'dark' : 'light'));
 $('#appear-reset').addEventListener('click', () => { resetColors(); renderAppearance(); });
+setSessionShade(store.get('sessionShade', false));
 applyAppearance();
 
 // Layout picker
@@ -1219,6 +1295,7 @@ function renderToolbar() {
     </div>`;
   }).join('') + `<div class="tool-sep"></div>
     <button id="magnet-btn" class="${magnetMode === 'off' ? '' : 'on'}" title="${esc(MAGNET_LABEL[magnetMode])}" aria-label="${esc(MAGNET_LABEL[magnetMode])}">${magnetIcon(magnetMode)}</button>
+    <button id="hide-drawings" class="${drawingsHidden ? 'on' : ''}" aria-pressed="${drawingsHidden}" title="${esc(t(drawingsHidden ? 'app.tool.showAll' : 'app.tool.hideAll'))}" aria-label="${esc(t(drawingsHidden ? 'app.tool.showAll' : 'app.tool.hideAll'))}">${hideIcon(drawingsHidden)}</button>
     <button id="clear-drawings" title="${esc(t('app.tool.clearAll'))}" aria-label="${esc(t('app.tool.clearAll'))}">${svg(`<path d="M5 7h14M10 7V5h4v2M7 7l1 12h8l1-12" ${S}/>`)}</button>`;
   setToolUI(activeView?.drawings.tool || 'cursor');
 }
@@ -1249,6 +1326,15 @@ function cycleMagnet() {
   toast(MAGNET_LABEL[magnetMode]);
 }
 
+/** Eye button (#105): hides or shows the drawings of every chart. Picking a drawing tool shows them again. */
+function setDrawingsHidden(on, { save = true } = {}) {
+  drawingsHidden = on;
+  if (save) store.set('drawingsHidden', on);
+  for (const v of views) v.drawings.setHidden(on);
+  renderToolbar();
+}
+addEventListener('storage', (e) => { if (e.key === 'wickline.drawingsHidden') setDrawingsHidden(store.get('drawingsHidden', false) === true, { save: false }); });
+
 $('#toolbar').addEventListener('click', (e) => {
   const b = e.target.closest('button');
   if (!b || !activeView) return;
@@ -1264,6 +1350,10 @@ $('#toolbar').addEventListener('click', (e) => {
   }
   if (b.dataset.tool) selectTool(b.dataset.tool);
   if (b.id === 'magnet-btn') cycleMagnet();
+  if (b.id === 'hide-drawings') {
+    setDrawingsHidden(!drawingsHidden);
+    if (drawingsHidden) toast(t('app.tool.hidden'));
+  }
   if (b.id === 'clear-drawings') {
     if (!activeView.drawings.items.length) { toast(t('app.tool.none')); return; }
     const view = activeView;
@@ -1307,27 +1397,30 @@ function renderIndicatorList() {
     $('#ind-list').innerHTML = indicatorTemplatesHtml(f);
     return;
   }
-  const match = (name, extra = '') => !f || name.toLowerCase().includes(f) || extra.toLowerCase().includes(f);
+  const scriptHtml = (s) => `<div class="ind-item ind-script" data-script="${esc(s.id)}" role="button" tabindex="0">
+      <span class="ind-name">${esc(s.name)}</span><span class="ind-desc">${esc(!s.community ? t('app.ind.yourScript') : isOfficial(s.community) ? t('app.ind.official')
+        : t('app.ind.fromCommunity', { author: authorLabel(s.community) }))}</span>
+      <button class="ind-edit" data-edit="${esc(s.id)}">${esc(t('common.edit'))}</button></div>`;
+  const itemHtml = (e) => (e.script ? scriptHtml(e.script) : `<button class="ind-item" data-type="${e.type}">
+      <span class="ind-name">${esc(e.name)}${e.name.toLowerCase().includes(e.short.toLowerCase()) ? '' : ` <small>${esc(e.short)}</small>`}</span>
+      <span class="ind-desc">${esc(e.description)}${INDICATORS[e.type].overlay ? '' : esc(t('app.ind.separatePane'))}</span>
+    </button>`);
+  const scripts = () => [...scriptStore.list()].sort((a, b) => a.name.localeCompare(b.name)).map((s) => ({ name: s.name, script: s }));
+  const builtIns = (cat) => Object.entries(INDICATORS).filter(([, d]) => cat === 'All' || d.category === cat)
+    .map(([type, d]) => ({ type, name: d.name, short: d.short, description: d.description }));
   let html = '';
-  if (indCat === 'My scripts' || (indCat === 'All' && f)) {
-    const scripts = scriptStore.list().filter((s) => match(s.name)).sort((a, b) => a.name.localeCompare(b.name));
-    if (indCat === 'My scripts') {
-      html += `<button class="ind-item ind-new" data-new="1"><span class="ind-name">${esc(t('app.ind.newScript'))}</span>
-        <span class="ind-desc">${esc(t('app.ind.newScriptDesc'))}</span></button>`;
-    }
-    html += scripts.map((s) => `<div class="ind-item ind-script" data-script="${esc(s.id)}" role="button" tabindex="0">
-        <span class="ind-name">${esc(s.name)}</span><span class="ind-desc">${esc(!s.community ? t('app.ind.yourScript') : isOfficial(s.community) ? t('app.ind.official')
-          : t('app.ind.fromCommunity', { author: authorLabel(s.community) }))}</span>
-        <button class="ind-edit" data-edit="${esc(s.id)}">${esc(t('common.edit'))}</button></div>`).join('');
-    if (indCat === 'My scripts' && !scripts.length) html += `<div class="sr-empty">${esc(t('app.ind.noScripts'))}</div>`;
-  }
-  if (indCat !== 'My scripts') {
-    html += Object.entries(INDICATORS)
-      .filter(([, d]) => (indCat === 'All' || d.category === indCat) && match(d.name, `${d.short} ${d.description}`))
-      .map(([key, d]) => `<button class="ind-item" data-type="${key}">
-          <span class="ind-name">${esc(d.name)}</span>
-          <span class="ind-desc">${esc(d.description)}${d.overlay ? '' : esc(t('app.ind.separatePane'))}</span>
-        </button>`).join('');
+  if (indCat === 'My scripts') {
+    const found = rankIndicators(f, scripts());
+    html = `<button class="ind-item ind-new" data-new="1"><span class="ind-name">${esc(t('app.ind.newScript'))}</span>
+      <span class="ind-desc">${esc(t('app.ind.newScriptDesc'))}</span></button>${found.map(itemHtml).join('')}`;
+    if (!found.length) html += `<div class="sr-empty">${esc(t(f ? 'app.ind.noMatches' : 'app.ind.noScripts'))}</div>`;
+  } else if (indCat === 'All' && !f) {
+    // Browsing: the well-known ones on top, then the rest by category.
+    const section = (title, entries) => (entries.length ? `<div class="ind-head">${esc(title)}</div>${entries.map(itemHtml).join('')}` : '');
+    html = section(t('app.ind.popular'), rankIndicators('', builtIns('All')).slice(0, POPULAR.length))
+      + CATEGORIES.map((c) => section(categoryLabel(c), builtIns(c).filter((e) => !POPULAR.includes(e.type)))).join('');
+  } else {
+    html = rankIndicators(f, [...(indCat === 'All' ? scripts() : []), ...builtIns(indCat)]).map(itemHtml).join('');
   }
   $('#ind-list').innerHTML = html || `<div class="sr-empty">${esc(t('app.ind.noMatches'))}</div>`;
 }
@@ -1376,22 +1469,37 @@ bindSavedList($('#ind-list'), {
   },
 });
 
-function openIndicators() {
+/** Draw the list for a new search or category, from its top. */
+function showIndicatorList() {
+  clearTimeout(indSearchTimer);
+  renderIndicatorList();
+  $('#ind-list').scrollTop = 0;
+}
+
+function openIndicators(cat = 'All') {
+  indCat = cat;
   indModal.hidden = false;
   $('#ind-search').value = '';
-  renderIndicatorList();
+  showIndicatorList();
   $('#ind-search').focus();
   loadCommunity({ onDone: rerenderIndicators }); // for the Community count
 }
 
-$('#ind-btn').addEventListener('click', openIndicators);
+$('#ind-btn').addEventListener('click', () => openIndicators());
 let indSearchTimer = 0; // re-render once typing pauses, not on every key
-$('#ind-search').addEventListener('input', () => { clearTimeout(indSearchTimer); indSearchTimer = setTimeout(renderIndicatorList, 100); });
+$('#ind-search').addEventListener('input', () => { clearTimeout(indSearchTimer); indSearchTimer = setTimeout(showIndicatorList, 100); });
+// Enter adds the first result.
+$('#ind-search').addEventListener('keydown', (e) => {
+  if (e.key !== 'Enter' || e.isComposing || !e.target.value.trim() || indCat === 'Community' || indCat === 'Templates') return;
+  e.preventDefault();
+  showIndicatorList(); // the last letters may still wait for the timer
+  $('#ind-list .ind-item:not(.ind-new)')?.click();
+});
 $('#ind-cats').addEventListener('click', (e) => {
   const b = e.target.closest('[data-cat]');
   if (!b) return;
   indCat = b.dataset.cat;
-  renderIndicatorList();
+  showIndicatorList();
   if (indCat === 'Community') loadCommunity({ onDone: rerenderIndicators });
 });
 indModal.addEventListener('mousedown', (e) => { if (e.target === indModal) indModal.hidden = true; });
@@ -1476,7 +1584,7 @@ $('#ed-btn').addEventListener('click', () => editor.toggle());
 
 const tester = new StrategyTester({
   getView: () => activeView, toast, alpacaKey: () => openAlpacaKey(),
-  browseStrategies: () => { indCat = 'Community'; setCommunityView({ kind: 'strategy' }); openIndicators(); },
+  browseStrategies: () => { setCommunityView({ kind: 'strategy' }); openIndicators('Community'); },
 });
 onAppearanceChange(() => tester.applyTheme());
 $('#st-btn').addEventListener('click', () => { tester.setView(activeView); tester.toggle(); });
@@ -1593,6 +1701,15 @@ function setWatchlist(list) {
     : { full: e })));
   watchlistList.setActive(activeView?.state.symbol);
   marketsList.refreshStars();
+  nameWatchlist();
+}
+
+/** Company and fund names under the tickers: US ones from the bundled list, the rest come with their quotes. */
+async function nameWatchlist() {
+  const stocks = watchSymbols.filter((s) => !isSection(s) && parseSymbol(s).source === 'YAHOO');
+  if (!stocks.length) return;
+  const names = await usNames();
+  watchlistList.setNames(stocks.map((s) => [s, names.get(parseSymbol(s).ticker)]));
 }
 
 // Markets: complete markets (every US stock and ETF, every crypto pair), curated lists, screeners.
@@ -2101,7 +2218,7 @@ document.addEventListener('keydown', (e) => {
   if (e.altKey && !e.ctrlKey && !e.metaKey) {
     const k = e.key.toLowerCase();
     if (k === 'a') { openAlertDialog(); e.preventDefault(); return; }
-    const tool = { t: 'trend', h: 'hline', v: 'vline', r: 'rect', f: 'fib', c: 'channel', m: 'measure', x: 'text', w: 'avwap', p: 'vprofile', arrowup: 'arrowUp', arrowdown: 'arrowDown' }[k];
+    const tool = { t: 'trend', h: 'hline', v: 'vline', r: 'rect', f: 'fib', c: 'channel', m: 'measure', x: 'text', w: 'avwap', p: 'vprofile', d: 'pencil', arrowup: 'arrowUp', arrowdown: 'arrowDown' }[k];
     if (tool) { selectTool(tool); e.preventDefault(); }
     return;
   }
@@ -2157,6 +2274,18 @@ dataMode().then((mode) => {
   syncDataMode();
   syncHeader();
   showTab(store.get('sideTab', 'markets'));
+  if (hasMcp()) {
+    mcpBridge = createMcpBridge({
+      popout: POPOUT,
+      getViews: () => views,
+      getActiveView: () => activeView,
+      getWorkspace: () => ws,
+      getAlerts: () => alerts.items,
+      getTrading: () => trading,
+      getWatchlists: () => loadWatchlists(store),
+    });
+    mcpEnabled().then((on) => mcpBridge?.setEnabled(on));
+  }
 });
 if (POPOUT) document.title = `${activeView.ticker} · Terminal 930`;
 
@@ -2204,4 +2333,19 @@ $('#set-updates').addEventListener('change', (e) => {
   store.set('updateCheck', e.target.checked);
   if (!e.target.checked) { window.wicklineDesktop?.cancelUpdate?.()?.catch?.(() => {}); selfRel = null; } // opted out: stop a download and the install at quit
   updateCheck();
+});
+$('#set-mcp-on').addEventListener('change', async (e) => {
+  const want = e.target.checked;
+  try {
+    const on = await setMcpEnabled(want);
+    e.target.checked = on;
+    $('#set-mcp-copy').hidden = !on;
+    mcpBridge?.setEnabled(on);
+  } catch {
+    e.target.checked = !want;
+  }
+});
+$('#set-mcp-copy').addEventListener('click', async (e) => {
+  const text = await mcpSetupText().catch(() => null);
+  toast(t(text && await copyText(text, e.target) ? 'app.mcp.copied' : 'app.mcp.copyFail'));
 });

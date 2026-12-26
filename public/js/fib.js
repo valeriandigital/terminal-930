@@ -1,9 +1,10 @@
-// Fibonacci retracement settings. Pure functions: the saved shape of a Fib drawing's options, the
-// price of a level (linear or on a log scale), reading and showing a level typed by the user, and the
-// edits the settings panel makes. fib-panel.js draws the panel; drawings.js draws the levels.
+// Settings of the Fibonacci tools: retracement, trend-based extension and channel. Pure functions: the
+// saved shape of a Fib drawing's options, the price of a level (linear or on a log scale), reading and
+// showing a level typed by the user, and the edits the settings panel makes. fib-panel.js draws the
+// panel; drawings.js draws the levels.
 //
 // A Fib drawing keeps its options in `d.fib`:
-//   { levels: [{ value, color, on }], trend, showLevel, showPrice, fill, extendLeft, extendRight, log }
+//   { levels: [{ value, color, on }], trend, showLevel, showPrice, fill, extendLeft, extendRight, log, reverse }
 // A drawing without `d.fib` (every Fib saved before these options existed) has the default look.
 
 export const FIB_DEFAULT_LEVELS = [
@@ -12,8 +13,33 @@ export const FIB_DEFAULT_LEVELS = [
   { value: 1, color: '#8E8A82' },
 ];
 
-export const FIB_OPTIONS = ['trend', 'showLevel', 'showPrice', 'fill', 'extendLeft', 'extendRight', 'log'];
-const OPTION_DEFAULTS = { trend: true, showLevel: true, showPrice: true, fill: true, extendLeft: false, extendRight: false, log: false };
+export const FIB_OPTIONS = ['trend', 'showLevel', 'showPrice', 'fill', 'extendLeft', 'extendRight', 'log', 'reverse'];
+const OPTION_DEFAULTS = { trend: true, showLevel: true, showPrice: true, fill: true, extendLeft: false, extendRight: false, log: false, reverse: false };
+
+/**
+ * What each Fib tool starts with and which options its panel offers (#98):
+ *  - fib: a retracement between two points;
+ *  - fibext: the A-B move projected from C, so its levels reach past 1;
+ *  - fibchannel: lines parallel to p1-p2, level 1 through the third point.
+ */
+export const FIB_TYPES = {
+  fib: { levels: FIB_DEFAULT_LEVELS, options: FIB_OPTIONS },
+  fibext: {
+    levels: [
+      { value: 0, color: '#8E8A82' }, { value: 0.236, color: '#EC5246', on: false }, { value: 0.382, color: '#FF9800' },
+      { value: 0.5, color: '#4CAF50' }, { value: 0.618, color: '#34B886' }, { value: 0.786, color: '#00BCD4', on: false },
+      { value: 1, color: '#4FA3F7' }, { value: 1.272, color: '#9C27B0', on: false }, { value: 1.618, color: '#E040FB' },
+      { value: 2, color: '#8E8A82', on: false }, { value: 2.618, color: '#EC5246' }, { value: 3.618, color: '#FF9800', on: false },
+      { value: 4.236, color: '#4CAF50', on: false },
+    ],
+    options: ['trend', 'showLevel', 'showPrice', 'fill', 'extendLeft', 'extendRight', 'log'],
+  },
+  fibchannel: {
+    levels: [...FIB_DEFAULT_LEVELS, { value: 1.618, color: '#E040FB', on: false }, { value: 2.618, color: '#EC5246', on: false }],
+    options: ['showLevel', 'fill', 'extendLeft', 'extendRight', 'reverse'],
+  },
+};
+export const isFib = (type) => Object.hasOwn(FIB_TYPES, String(type));
 
 export const FIB_LIMITS = { maxLevels: 24, maxAbs: 1000 };
 const NEW_LEVEL_COLOR = '#8E8A82';
@@ -31,8 +57,10 @@ const clampValue = (v) => Math.max(-FIB_LIMITS.maxAbs, Math.min(FIB_LIMITS.maxAb
 export function fibOf(d) {
   const saved = d?.fib && typeof d.fib === 'object' ? d.fib : {};
   const cfg = {};
+  const type = FIB_TYPES[isFib(d?.type) ? d.type : 'fib'];
   const legacyHidden = d?.labels === false;
   for (const key of FIB_OPTIONS) {
+    if (!type.options.includes(key)) { cfg[key] = false; continue; }
     const fallback = legacyHidden && (key === 'showLevel' || key === 'showPrice') ? false : OPTION_DEFAULTS[key];
     cfg[key] = typeof saved[key] === 'boolean' ? saved[key] : fallback;
   }
@@ -40,7 +68,7 @@ export function fibOf(d) {
     ? saved.levels.filter((l) => l && Number.isFinite(l.value)).slice(0, FIB_LIMITS.maxLevels)
       .map((l) => ({ value: clampValue(l.value), color: isColor(l.color) ? l.color : NEW_LEVEL_COLOR, on: l.on !== false }))
     : null;
-  cfg.levels = levels ?? FIB_DEFAULT_LEVELS.map((l) => ({ ...l, on: true }));
+  cfg.levels = levels ?? type.levels.map((l) => ({ ...l, on: l.on !== false }));
   return cfg;
 }
 
@@ -55,6 +83,15 @@ export const activeLevels = (cfg) => cfg.levels.filter((l) => l.on).sort((a, b) 
 export function levelPrice(price1, price2, value, log = false) {
   if (log && price1 > 0 && price2 > 0) return Math.exp(Math.log(price2) + (Math.log(price1) - Math.log(price2)) * value);
   return price2 + (price1 - price2) * value;
+}
+
+/**
+ * Price at a level of a trend-based extension: the move from a to b, times the level, added to c. On a log
+ * scale the move is a percentage: 100 to 120 projected from 110 ends at 132 instead of 130.
+ */
+export function extensionPrice(a, b, c, value, log = false) {
+  if (log && a > 0 && b > 0 && c > 0) return Math.exp(Math.log(c) + (Math.log(b) - Math.log(a)) * value);
+  return c + (b - a) * value;
 }
 
 /** A level typed by the user: "0.5", "0,5" (decimal comma) or "50%". Returns null when it isn't a number. */

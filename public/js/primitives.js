@@ -2,8 +2,51 @@
 
 import { t } from './i18n.js';
 import { multiEnd } from './timeframes.js';
+import { visibleExtremes } from './scale-lines.js';
 
 const DAY = 86400;
+
+/**
+ * Colors the background behind some bars from top to bottom, under the grid, the volume and the candles.
+ * get() returns { bars, colorAt(bar) }, or null when nothing is shaded; bars are aligned with the chart's
+ * (logical index = bar index).
+ */
+export class BarShade {
+  constructor(get) {
+    this.get = get;
+    this.chart = null;
+    this._request = null;
+    this._views = [{ zOrder: () => 'bottom', renderer: () => ({ draw: (t) => this.draw(t) }) }];
+  }
+
+  attached({ chart, requestUpdate }) { this.chart = chart; this._request = requestUpdate; }
+  detached() { this.chart = null; this._request = null; }
+  updateAllViews() {}
+  paneViews() { return this._views; }
+  refresh() { this._request?.(); }
+
+  draw(target) {
+    const shade = this.chart && this.get();
+    const ts = this.chart?.timeScale();
+    const range = shade && ts.getVisibleLogicalRange();
+    if (!range || !shade.bars.length) return;
+    const from = Math.max(0, Math.floor(range.from) - 1);
+    const to = Math.min(shade.bars.length - 1, Math.ceil(range.to) + 1);
+    const x0 = ts.logicalToCoordinate(0), x1 = ts.logicalToCoordinate(1);
+    if (x0 == null || x1 == null) return;
+    const step = x1 - x0;
+    target.useBitmapCoordinateSpace(({ context: ctx, bitmapSize, horizontalPixelRatio: ratio }) => {
+      const edge = (i) => Math.round((x0 + (i - 0.5) * step) * ratio); // between bar i - 1 and bar i
+      for (let i = from; i <= to;) {
+        const color = shade.colorAt(shade.bars[i]);
+        let end = i + 1;
+        while (end <= to && shade.colorAt(shade.bars[end]) === color) end++;
+        if (color) { ctx.fillStyle = color; ctx.fillRect(edge(i), 0, edge(end) - edge(i), bitmapSize.height); }
+        i = end;
+      }
+    });
+  }
+}
 
 /**
  * Shades the area between two value arrays (e.g. Bollinger upper/lower, Ichimoku cloud).
@@ -126,6 +169,58 @@ function fmtRemaining(s) {
   return `${pad(m)}:${pad(sec)}`;
 }
 
+/**
+ * The prices of the highest high and the lowest low on screen, each beside its wick (issue #109). Read from
+ * the visible range on every redraw, so they follow scrolling, zooming and the live bar.
+ * get() returns { count, pointAt(i), format(price), color, halo }, or null when the tags are off.
+ */
+export class RangeTags {
+  constructor(get) {
+    this.get = get;
+    this.chart = null;
+    this.series = null;
+    this._request = null;
+    this._views = [{ zOrder: () => 'top', renderer: () => ({ draw: (t) => this.draw(t) }) }];
+  }
+
+  attached({ chart, series, requestUpdate }) { this.chart = chart; this.series = series; this._request = requestUpdate; }
+  detached() { this.chart = null; this.series = null; this._request = null; }
+  updateAllViews() {}
+  paneViews() { return this._views; }
+  refresh() { this._request?.(); }
+
+  draw(target) {
+    const src = this.chart && this.series && this.get();
+    if (!src) return;
+    const ts = this.chart.timeScale();
+    const found = visibleExtremes(ts.getVisibleLogicalRange(), src.count, src.pointAt);
+    if (!found) return;
+    target.useMediaCoordinateSpace(({ context: ctx, mediaSize }) => {
+      ctx.font = '600 11px -apple-system, "Segoe UI", Roboto, sans-serif';
+      ctx.textBaseline = 'middle';
+      ctx.lineWidth = 1;
+      ctx.strokeStyle = src.color;
+      ctx.lineJoin = 'round';
+      for (const { index, price } of [found.high, found.low]) {
+        const x = ts.logicalToCoordinate(index), y0 = this.series.priceToCoordinate(price);
+        if (x == null || y0 == null) continue;
+        const y = Math.max(8, Math.min(mediaSize.height - 8, y0));
+        const dir = x < mediaSize.width / 2 ? 1 : -1; // towards the middle, where there is room
+        const text = src.format(price);
+        ctx.beginPath(); ctx.moveTo(x + dir * 2, y); ctx.lineTo(x + dir * 22, y); ctx.stroke();
+        ctx.textAlign = dir > 0 ? 'left' : 'right';
+        ctx.save(); // an outline in the background color keeps it readable over candles
+        ctx.lineWidth = 4;
+        ctx.strokeStyle = src.halo;
+        ctx.strokeText(text, x + dir * 26, y);
+        ctx.restore();
+        ctx.fillStyle = src.color;
+        ctx.fillText(text, x + dir * 26, y);
+      }
+    });
+  }
+}
+
 /** Time left until the current bar closes, shown under the last-price label (like most trading terminals). */
 export class Countdown {
   constructor(view, colors) {
@@ -135,6 +230,7 @@ export class Countdown {
     this.request = null;
     this.text = '';
     this.visible = false;
+    this.enabled = true; // the Scale menu's Labels option
     this.color = colors.up;
     this.timer = null;
     this._axis = [{
@@ -168,7 +264,7 @@ export class Countdown {
     const last = v.lastBar;
     const tf = v.tf;
     // Stock daily bars end at the session close, not midnight, so only count down where that holds.
-    const show = !!(last && v.feed && (!tf.daily || v.isCrypto));
+    const show = !!(this.enabled && last && v.feed && (!tf.daily || v.isCrypto));
     let remaining = -1;
     if (show) {
       let end = last.time + tf.sec;

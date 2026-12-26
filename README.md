@@ -18,6 +18,10 @@ Terminal 930 also retains Wickline's charting, drawing tools, alerts, JavaScript
 
 New in the Wickline 0.1.28 integration: repaired Nasdaq market lists, session and visible-range volume profiles, setup import/export, search filters, and Bitstamp/Vietcap data.
 
+New in the Wickline 0.1.31 integration: pane management and drawings, Pencil and additional Fibonacci tools, scale controls and range shortcuts, session shading, indicator search and calculation fixes, missing Yahoo daily-close recovery, and an opt-in local read-only MCP server.
+
+See [upstream documentation](https://github.com/keptaduona/wickline/blob/v0.1.31/README.md) for details.
+
 ## Download
 
 Desktop builds for **Windows, macOS and Linux** are published in [GitHub Releases](../../releases/latest).

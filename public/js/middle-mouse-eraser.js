@@ -11,14 +11,14 @@ export function eraseAlong(layer, from, to, seen) {
   for (let i = 1; i <= steps; i++) {
     const t = i / steps;
     const id = layer.eraseAt(distance == null ? to.x : from.x + (to.x - from.x) * t,
-      distance == null ? to.y : from.y + (to.y - from.y) * t, seen);
+      distance == null ? to.y : from.y + (to.y - from.y) * t, seen, to.pane);
     if (id) removed.push(id);
   }
   return removed;
 }
 
 export class MiddleMouseEraser {
-  /** targetAt(event): { layer, host, point }, or null outside a chart. A null point is an axis/pane/UI boundary. */
+  /** targetAt(event): { layer, host, point }, or null outside a chart. A null point is an axis/UI boundary; point.pane names an indicator's pane. */
   constructor(root, targetAt) {
     this.root = root;
     this.targetAt = targetAt;
@@ -102,7 +102,8 @@ export class MiddleMouseEraser {
       layer.beginErase();
     }
     this.root.classList.add('middle-erasing');
-    const previous = session.previous?.layer === layer ? session.previous.point : null;
+    const same = session.previous?.layer === layer && (session.previous.point.pane || null) === (point.pane || null);
+    const previous = same ? session.previous.point : null; // each pane has its own scale and y
     eraseAlong(layer, previous, point, session.entries.get(layer).seen);
     session.previous = { layer, point: { ...point } };
   }

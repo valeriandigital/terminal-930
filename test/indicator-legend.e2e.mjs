@@ -131,8 +131,24 @@ if (!process.versions.electron) {
         await wait(60);
         check('Space collapses the legend without invoking global shortcuts', await run(`window.__wickline.views()[0].state.indicatorLegendCollapsed && window.__legendLeaks===0`));
 
-        await click('#ind-btn'); await click('#ind-list [data-type="sma"]');
+        const names = `[...document.querySelectorAll('#ind-list .ind-item')].map((x) => x.dataset.type || x.dataset.script)`;
+        const search = async (text) => { await run(`(() => { const i = document.querySelector('#ind-search'); i.value = ${JSON.stringify(text)}; i.dispatchEvent(new Event('input')); })()`); await wait(200); };
+        await click('#ind-btn');
+        check('the indicator list starts with the popular ones and has every indicator once', await run(`(async () => { const { INDICATORS } = await import('./js/indicators.js'); const n = ${names};
+          return n.slice(0, 5).join() === 'rsi,sma,ema,macd,bb' && n.length === Object.keys(INDICATORS).length && new Set(n).size === n.length; })()`));
+        await run(`document.querySelector('#ind-list').scrollTop = 900`);
+        await search('rsi');
+        check('searching "rsi" shows the Relative Strength Index first, from the top of the list', await run(`${names}[0] === 'rsi' && document.querySelector('#ind-list').scrollTop === 0`));
+        await search('');
+        await click('#ind-list [data-type="sma"]');
         check('adding an indicator through the dialog keeps the legend collapsed and updates its count', await run(`window.__wickline.views()[0].state.indicatorLegendCollapsed && document.querySelector('.lg-toggle span').textContent === '4'`));
+        // Enter right after the last letter adds the first match, and the next opening starts on "All" again.
+        await click('#ind-btn'); await click('#ind-cats [data-cat="Trend"]');
+        await click('#ind-modal .close'); await click('#ind-btn');
+        await run(`(() => { const i = document.querySelector('#ind-search'); i.value = 'atr'; i.dispatchEvent(new Event('input')); i.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true })); })()`);
+        await wait(300);
+        check('Enter in the search adds the first match', await run(`document.querySelector('#ind-modal').hidden && window.__wickline.views()[0].state.indicators.at(-1).type === 'atr'`));
+        await run(`(() => { const v = window.__wickline.views()[0]; v.removeIndicator(v.state.indicators.at(-1).id); })()`);
         await run(`(async () => {const {scriptStore,TEMPLATES}=await import('./js/scripts.js'); const v=window.__wickline.views()[0];
           v.addScript(scriptStore.save({name:'Legend test',code:TEMPLATES[0].code}));
           v.addScript(scriptStore.save({name:'Legend strategy',code:TEMPLATES.find(t=>t.code.includes("strategy('")).code}));})()`);

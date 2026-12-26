@@ -26,7 +26,7 @@ const LIST_RETRY_MS = 3 * 60 * 1000;
 async function getJson(url) {
   const r = await fetch(url, { cache: 'no-store', signal: AbortSignal.timeout(15000) });
   const j = await r.json().catch(() => null);
-  if (r.status === 403) { const err = new Error(t('vci.blocked')); err.status = 403; throw err; }
+  if (r.status === 403 || r.status === 400) { const err = new Error(t('vci.blocked')); err.status = r.status; throw err; }
   if (!r.ok || !j) {
     const err = new Error(j?.error || `VCI HTTP ${r.status}`);
     err.status = r.status;

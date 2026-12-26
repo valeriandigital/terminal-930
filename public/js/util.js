@@ -85,3 +85,18 @@ export function withAlpha(hex, a) {
   const n = parseInt(h, 16);
   return `rgba(${(n >> 16) & 255}, ${(n >> 8) & 255}, ${n & 255}, ${a})`;
 }
+
+/** Puts text on the clipboard; `focus` gets the focus back when the older way needed it. Resolves to whether it worked. */
+export async function copyText(text, focus) {
+  try { await navigator.clipboard.writeText(text); return true; } catch {
+    // Clipboard access refused (a browser without focus or permission): the older way.
+    const ta = Object.assign(document.createElement('textarea'), { value: text });
+    ta.style.cssText = 'position:fixed;opacity:0';
+    document.body.append(ta);
+    ta.select();
+    const ok = document.execCommand('copy');
+    ta.remove();
+    focus?.focus();
+    return ok;
+  }
+}

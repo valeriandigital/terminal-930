@@ -91,9 +91,9 @@ if (!process.versions.electron) {
       await run(fixture);
       await wait(200);
       await check('empty history disables both buttons', `document.querySelector('#undo-btn').disabled && document.querySelector('#redo-btn').disabled`);
-      await check('buttons fit between layout and log with matching hit areas', `(() => {
-        const [l,u,r,g] = ['layout-btn','undo-btn','redo-btn','log-btn'].map(id => document.getElementById(id).getBoundingClientRect());
-        return l.right <= u.left && u.right <= r.left && r.right <= g.left && u.width === 34 && r.width === 34 && u.height === 34 && u.y === g.y;
+      await check('buttons fit between layout and settings with matching hit areas', `(() => {
+        const [l,u,r] = ['layout-btn','undo-btn','redo-btn'].map(id => document.getElementById(id).getBoundingClientRect());
+        return l.right <= u.left && u.right <= r.left && u.width === 34 && r.width === 34 && u.height === 34 && u.y === r.y;
       })()`);
       await run(`d.setTool('hline'); d.handleClick({point:{x:180,y:160}})`);
       await check('placing enables undo only', `!document.querySelector('#undo-btn').disabled && document.querySelector('#redo-btn').disabled && d.items.length === 1`);

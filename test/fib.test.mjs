@@ -3,7 +3,7 @@
 // Run: node test/fib.test.mjs
 import assert from 'node:assert/strict';
 import {
-  FIB_DEFAULT_LEVELS, FIB_LIMITS, activeLevels, addLevel, fibOf, formatLevel, labelText, levelPrice, parseLevel,
+  FIB_DEFAULT_LEVELS, FIB_LIMITS, FIB_TYPES, activeLevels, addLevel, extensionPrice, fibOf, isFib, formatLevel, labelText, levelPrice, parseLevel,
   removeLevel, setLevel, setOption,
 } from '../public/js/fib.js';
 import { DrawingLayer } from '../public/js/drawings.js';
@@ -229,6 +229,18 @@ ok('a Fib is picked up by its lines, including where they were extended', () => 
   assert.equal(l.hitTest(400, 400), null, 'a disabled level cannot be picked');
 });
 
+ok('reversed levels run the other way, with the points where they were (#105)', () => {
+  const l = makeLayer();
+  const d = fib({ p1: { time: 20000, price: 90 }, p2: { time: 60000, price: 10 }, fib: { levels: [{ value: 0 }, { value: 0.25 }, { value: 1 }] } });
+  assert.deepEqual(draw(l, d).texts.map((x) => x.text), ['0 (10)', '0.25 (30)', '1 (90)']);
+  const back = { ...d, fib: setOption(fibOf(d), 'reverse', true) };
+  assert.deepEqual(draw(l, back).texts.map((x) => x.text), ['0 (90)', '0.25 (70)', '1 (10)']);
+  assert.deepEqual([back.p1, back.p2], [d.p1, d.p2]);
+  l.items.push(back);
+  assert.equal(l.hitTest(400, 300), 'f', 'the line at 70 can be picked');
+  assert.equal(l.hitTest(400, 700), null, 'nothing is left at 30');
+});
+
 ok('options are saved with the drawing and edited through updateSelected', () => {
   const l = makeLayer();
   l.setTool('fib');
@@ -240,6 +252,52 @@ ok('options are saved with the drawing and edited through updateSelected', () =>
   assert.equal(JSON.parse(JSON.stringify(l.items.at(-1))).fib.extendRight, true);
   l.updateSelected({ fib: undefined, labels: undefined });
   assert.equal(fibOf(l.items.at(-1)).extendRight, false, 'reset');
+});
+
+ok('an extension adds the A-B move to C, as a percentage on a log scale', () => {
+  assert.equal(extensionPrice(100, 120, 110, 0), 110);
+  assert.equal(extensionPrice(100, 120, 110, 1), 130);
+  near(extensionPrice(100, 120, 110, 1.618), 142.36);
+  near(extensionPrice(120, 100, 110, 1), 90);
+  near(extensionPrice(100, 120, 110, 1, true), 132);
+  near(extensionPrice(-1, 1, 0, 1, true), 2, 1e-9);
+});
+
+ok('each fib tool has its own levels and options', () => {
+  assert.deepEqual(['fib', 'fibext', 'fibchannel', 'trend', 'toString'].map(isFib), [true, true, true, false, false]);
+  for (const type of ['fibext', 'fibchannel']) {
+    const cfg = fibOf({ type });
+    assert.deepEqual(cfg.levels.map((l) => l.value), FIB_TYPES[type].levels.map((l) => l.value));
+  }
+  assert.deepEqual(activeLevels(fibOf({ type: 'fibext' })).map((l) => l.value), [0, 0.382, 0.5, 0.618, 1, 1.618, 2.618]);
+  assert.equal(fibOf({ type: 'fibext', fib: { reverse: true } }).reverse, false, 'an option the tool lacks stays off');
+  assert.equal(fibOf({ type: 'fibchannel', fib: { log: true, showPrice: true } }).log, false);
+});
+
+ok('an extension takes three clicks and spaces its levels from the third', () => {
+  const l = makeLayer();
+  l.setTool('fibext');
+  l.handleClick({ point: { x: 200, y: 600 } });
+  l.handleClick({ point: { x: 400, y: 400 } });
+  assert.equal(l.items.length, 0);
+  l.handleClick({ point: { x: 500, y: 500 } });
+  const d = l.items[0];
+  assert.deepEqual([d.p1.price, d.p2.price, d.p3.price], [40, 60, 50]);
+  const at = Object.fromEntries(l._fibGeometry(d, 800).levels.map((x) => [x.value, x.price]));
+  assert.deepEqual([at[0], at[0.5], at[1]], [50, 60, 70]);
+});
+
+ok('a fib channel runs level 0 through its line and level 1 through the third point', () => {
+  const l = makeLayer();
+  l.setTool('fibchannel');
+  l.handleClick({ point: { x: 200, y: 600 } });
+  l.handleClick({ point: { x: 600, y: 400 } });
+  l.handleClick({ point: { x: 400, y: 300 } });
+  const { lines } = l._fibChannel(l.items[0], 800);
+  const yAt = (q, x) => q.y1 + ((q.y2 - q.y1) * (x - q.x1)) / (q.x2 - q.x1);
+  near(yAt(lines.find((q) => q.value === 0), 400), 500, 1e-6);
+  near(yAt(lines.find((q) => q.value === 1), 400), 300, 1e-6);
+  near(yAt(lines.find((q) => q.value === 0.5), 400), 400, 1e-6);
 });
 
 console.log(`fib: ${n} checks passed`);

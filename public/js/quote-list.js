@@ -28,6 +28,7 @@ export class QuoteList {
     this.sort = null; // 'desc' | 'asc': shown sorted by sortBy (the items keep their own order)
     this.sortBy = 'pct'; // 'pct': % change, 'abs': change
     this.quotes = new Map();
+    this.names = new Map(); // full symbol -> the company's or fund's name
     this.stream = new QuoteStream((full, q) => this.onQuote(full, q), { useCredits: !!opts.useCredits });
     el.addEventListener('click', (e) => {
       if (this.dragged) return; // the click that ends a drag
@@ -64,6 +65,22 @@ export class QuoteList {
   }
 
   stop() { this.stream.stop(); }
+
+  /** What stands under a ticker: its name, else (crypto, a name not known yet) where its prices come from. */
+  nameOf(it) { return it.name || this.names.get(it.full) || sourceName(it.full); }
+
+  /** Names for the rows that have none: Map of full symbol -> name. A name once shown stays. */
+  setNames(names) {
+    for (const [full, name] of names) {
+      if (!name || this.names.has(full)) continue;
+      this.names.set(full, name);
+      const row = this.el.querySelector(`.wl-row[data-sym="${CSS.escape(full)}"]`);
+      const it = row && this.items[Number(row.dataset.i)];
+      if (!it || it.name) continue;
+      row.title = name;
+      row.querySelector('.wl-sym small').textContent = name;
+    }
+  }
 
   setActive(full) {
     this.active = full;
@@ -123,9 +140,9 @@ export class QuoteList {
         </div>`;
       }
       return `
-      <div class="wl-row${it.full === this.active ? ' active' : ''}" data-i="${i}" data-sym="${esc(it.full)}" title="${esc(it.name || '')}"${hidden ? ' hidden' : ''}>
+      <div class="wl-row${it.full === this.active ? ' active' : ''}" data-i="${i}" data-sym="${esc(it.full)}" title="${esc(it.name || this.names.get(it.full) || '')}"${hidden ? ' hidden' : ''}>
         ${this.opts.onMove ? '<span class="wl-grip" aria-hidden="true"></span>' : ''}
-        <span class="wl-sym"><b>${esc(displayTicker(it.full))}</b><small>${esc(it.name || sourceName(it.full))}</small></span>
+        <span class="wl-sym"><b>${esc(displayTicker(it.full))}</b><small>${esc(this.nameOf(it))}</small></span>
         <span class="wl-price">—</span>
         <span class="wl-abs">—</span>
         <span class="wl-chg">—</span>
@@ -248,6 +265,7 @@ export class QuoteList {
     const prev = this.quotes.get(full);
     const next = { ...prev, ...q, precision: q.precision ?? prev?.precision };
     this.quotes.set(full, next);
+    if (q.name && q.name !== displayTicker(full)) this.setNames([[full, q.name]]);
     this.paint(full, next, prev && prev.price !== q.price ? (q.price > prev.price ? 'up' : 'down') : false);
     // Sorted: re-sort at most once a second, so rows don't jump on every trade.
     if (this.sort && sortValue(next, this.sortBy) !== sortValue(prev, this.sortBy) && !this.resortTimer) {

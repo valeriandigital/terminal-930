@@ -167,7 +167,7 @@ test('every built-in indicator survives zero volume', () => {
 
 test('warm-up bars are NaN, not 0 (new indicators)', () => {
   const head = makeBars(8);
-  for (const type of ['kama', 'zlema', 't3', 'mcginley', 'vidya', 'trima', 'stc', 'kst', 'ppo', 'crsi', 'massindex', 'ulcer', 'zscore', 'pfe', 'smi', 'rvi', 'klinger', 'vwmacd']) {
+  for (const type of ['cmo', 'kama', 'zlema', 't3', 'mcginley', 'vidya', 'trima', 'stc', 'kst', 'ppo', 'crsi', 'massindex', 'ulcer', 'zscore', 'pfe', 'smi', 'rvi', 'klinger', 'vwmacd']) {
     const out = run(type, head);
     assert.ok(Number.isNaN(out[INDICATORS[type].plots.find((p) => !p.type).key][0]), `${type} has a value on the first bar`);
   }

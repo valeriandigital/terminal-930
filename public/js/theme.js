@@ -77,6 +77,8 @@ export const FIELDS = [
   { group: t('theme.group.chart'), key: 'grid', label: t('theme.field.grid') },
   { group: t('theme.group.chart'), key: 'scaleText', label: t('theme.field.scaleText') },
   { group: t('theme.group.chart'), key: 'crosshair', label: t('theme.field.crosshair') },
+  { group: t('theme.group.chart'), key: 'preMarket', label: t('chart.ext.pre'), session: true }, // shown while the shading is on
+  { group: t('theme.group.chart'), key: 'afterHours', label: t('chart.ext.post'), session: true },
   { group: t('theme.group.candles'), key: 'up', label: t('theme.field.up') },
   { group: t('theme.group.candles'), key: 'down', label: t('theme.field.down') },
   { group: t('theme.group.candles'), key: 'wickUp', label: t('theme.field.wickUp') },
@@ -118,6 +120,8 @@ export function palette(mode = currentMode()) {
   p.wickUp ||= p.up;
   p.wickDown ||= p.down;
   p.line ||= p.accent;
+  p.preMarket ||= mix(p.chartBg, '#F7A600', 0.1);
+  p.afterHours ||= mix(p.chartBg, '#3D7EFF', 0.12);
   return p;
 }
 
@@ -157,6 +161,7 @@ export function applyAppearance({ immediate = true } = {}) {
     setChartPalette(mode, {
       bg: p.chartBg, text: p.scaleText, grid: p.grid, border: p.border, crosshair: p.crosshair,
       label: mix(p.chartBg, p.text, dark(mode) ? 0.22 : 0.85), separator: p.border, strong: p.text, level: p.muted,
+      preMarket: p.preMarket, afterHours: p.afterHours,
     }, { up: p.up, down: p.down, wickUp: p.wickUp, wickDown: p.wickDown, line: p.line, accent: p.accent });
     for (const fn of listeners) fn(p, mode);
   };
