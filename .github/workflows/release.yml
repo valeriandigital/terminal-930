@@ -2,7 +2,8 @@
 #
 # - Every push to main runs tests and compiles Windows, macOS and Linux packages.
 #   Those CI builds are intentionally NOT stored as Actions artifacts.
-# - A vX.Y.Z tag (or manual run on that tag) builds the same packages, uploads them
+# - A vX.Y.Z tag (or manual run on that tag), or an explicitly marked release push to main,
+#   builds the same packages, uploads them
 #   directly to a draft GitHub Release, adds checksums, and publishes only after all jobs pass.
 name: Build desktop apps
 
@@ -31,22 +32,41 @@ jobs:
       - run: npm test
 
   draft:
-    if: ${{ startsWith(github.ref, 'refs/tags/v') }}
+    needs: test
+    if: ${{ startsWith(github.ref, 'refs/tags/v') || (github.event_name == 'push' && github.ref == 'refs/heads/main' && startsWith(github.event.head_commit.message, 'Release Terminal 930 v') && contains(github.event.head_commit.message, '[publish release]')) }}
     runs-on: ubuntu-latest
+    outputs:
+      tag: ${{ steps.version.outputs.tag }}
     steps:
       - uses: actions/checkout@v5
       - uses: actions/setup-node@v5
         with:
           node-version: 22
 
-      - name: Validate release version
+      - name: Validate release version and tag the tested commit
+        id: version
         shell: bash
         run: |
           V="$(node -p "require('./package.json').version")"
-          test "$GITHUB_REF_NAME" = "v$V" || {
-            echo "Tag $GITHUB_REF_NAME does not match package.json version $V"
-            exit 1
-          }
+          TAG="v$V"
+          test "$V" = "$(node -p "require('./package-lock.json').version")"
+          if [[ "$GITHUB_REF" == refs/tags/* ]]; then
+            test "$GITHUB_REF_NAME" = "$TAG"
+          else
+            # Only an exact, intentional release commit may create a tag on main.
+            test "$(git log -1 --format=%s)" = "Release Terminal 930 $TAG [publish release]"
+            REF="refs/tags/$TAG"
+            EXISTING="$(git ls-remote origin "$REF" "$REF^{}")"
+            if [[ -z "$EXISTING" ]]; then
+              git tag "$TAG" "$GITHUB_SHA"
+              git push origin "$REF"
+            else
+              # Retries may reuse the tag, but must never move a released tag.
+              TARGET="$(printf '%s\n' "$EXISTING" | awk 'END {print $1}')"
+              test "$TARGET" = "$(git rev-parse HEAD)"
+            fi
+          fi
+          echo "tag=$TAG" >> "$GITHUB_OUTPUT"
 
       - name: Create draft release
         env:
@@ -57,7 +77,7 @@ jobs:
           sed -e "s/{version}/$V/g" -e "s#{repo}#$GITHUB_REPOSITORY#g" .github/release-notes.md > notes.md
           gh release view "v$V" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1 || \
             gh release create "v$V" --repo "$GITHUB_REPOSITORY" --draft \
-              --title "Terminal 930 v$V" --notes-file notes.md
+              --verify-tag --title "Terminal 930 v$V" --notes-file notes.md
 
   build:
     needs: [test, draft]
@@ -93,7 +113,7 @@ jobs:
           done
 
       - name: Upload release files
-        if: ${{ startsWith(github.ref, 'refs/tags/v') }}
+        if: ${{ needs.draft.outputs.tag != '' }}
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         shell: bash
@@ -122,8 +142,8 @@ jobs:
           gh release upload "v$V" "${files[@]}" --clobber --repo "$GITHUB_REPOSITORY"
 
   publish:
-    needs: [test, build]
-    if: ${{ startsWith(github.ref, 'refs/tags/v') && needs.test.result == 'success' && needs.build.result == 'success' }}
+    needs: [test, draft, build]
+    if: ${{ needs.draft.outputs.tag != '' && needs.test.result == 'success' && needs.build.result == 'success' }}
     runs-on: ubuntu-latest
 
     steps:
@@ -147,6 +167,12 @@ jobs:
             --pattern '*.AppImage' \
             --pattern '*.deb'
 
+          # Never publish a partial release, even if an individual uploader found some files.
+          for f in "Terminal-930-for-Windows-Setup-$V.exe" "Terminal-930-for-Windows-Portable-$V.exe" \
+            "Terminal-930-for-Mac-Apple-Silicon-$V.dmg" "Terminal-930-Intel-Mac-$V.dmg" \
+            "Terminal-930-Linux-$V.AppImage" "Terminal-930-Linux-$V.deb"; do
+            test -s "$f"
+          done
           sha256sum -- * > SHA256SUMS.txt
           gh release upload "v$V" SHA256SUMS.txt --clobber --repo "$GITHUB_REPOSITORY"
 

@@ -4,6 +4,15 @@ All notable Terminal 930 changes are recorded here.
 
 Terminal 930 uses semantic versioning for its own releases. Wickline upstream versions are tracked separately in [UPSTREAM.md](UPSTREAM.md).
 
+## 1.1.0 — 2026-12-26
+
+- Integrated Wickline 0.1.29–0.1.31, including independent indicator-pane sizing, reordering and maximization, drawing on indicator panes, Pencil, additional Fibonacci tools, reversed Fibonacci levels and hiding drawings.
+- Added quick chart ranges, price-scale controls, visible high/low labels and optional US extended-session shading.
+- Adopted Yahoo missing daily-close recovery and pre-market quote fixes, corrected HMA/CMO/Supertrend calculations and improved indicator search.
+- Added the optional local read-only MCP server (off by default), with Terminal 930 data-directory support.
+- Preserved Terminal 930 replay, trading, screener, caching, viewport, right-drag measurement, four-corner rectangle and packaging behavior. Quick chart ranges return to latest data rather than retaining a historical window.
+- Added regression coverage for quick ranges and stale loads. Release verification requires all six desktop installers.
+
 ## 1.0.4 — 2026-12-22
 
 - Resize rectangles by dragging any of their four corners, while preserving the original two-point storage format.

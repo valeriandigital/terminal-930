@@ -6,15 +6,14 @@ Keep upstream code recognizable and keep Terminal 930-specific behavior in focus
 
 ## Upstream baseline
 
-- Wickline compatibility version: `0.1.28`
-- Recorded upstream commit: `1c5196f7d37ce467fe39d85bf8ddf528e0e97e0d`
+- Wickline compatibility version: `0.1.31`
+- Recorded upstream commit: `4778e478ab10ae72c0f67db1cb9a124f99da699a`
 - Terminal 930 repository: `valeriandigital/terminal-930`
 
 The current Terminal 930 history records that upstream commit as a parent. New upstream work can therefore be reviewed from that point forward instead of repeatedly revisiting older fork divergence.
 
-The script API compatibility version is tracked separately in `public/js/script-version.js`. Change it only when the matching Wickline scripting API changes are actually integrated and tested.
+The script API compatibility version is tracked separately in `public/js/script-version.js`. Change it only when the matching Wickline scripting API changes are actually integrated and tested. No scripting API version changed in Wickline 0.1.29–0.1.31.
 
-Candidate update for review: Wickline `0.1.31` (`4778e478ab10ae72c0f67db1cb9a124f99da699a`). The confirmed baseline above stays at 0.1.28 until validation is complete. The scripting compatibility version is unchanged: no scripting API version change was introduced by these upstream commits.
 
 ## Updating from Wickline
 
@@ -65,7 +64,7 @@ git push origin main --follow-tags
 
 The release workflow verifies that the tag matches `package.json`, runs the test suite, builds Windows/macOS/Linux packages, adds checksums and publishes the GitHub Release only after all build jobs pass.
 
-Ordinary pushes to `main` run tests and compile the desktop packages for verification but do not publish a release or keep build artifacts.
+Ordinary pushes to `main` run tests and compile the desktop packages for verification but do not publish a release or keep build artifacts. When an authenticated Git client cannot create a tag, a deliberate final commit named exactly `Release Terminal 930 vX.Y.Z [publish release]` pushed to `main` also starts the release workflow. The version must match the package and lock file; Actions tests first, creates the tag at the tested commit (never moves an existing tag), builds all platforms and publishes only when all six installers are present.
 
 ## Compatibility identifiers
 

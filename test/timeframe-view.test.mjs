@@ -79,3 +79,40 @@ stale.loadGen++;
 finish([bar(start)]);
 assert.equal((await waiting).length, 1);
 console.log('timeframe view: latest, historical, early/late prepend, pre-render history, single reset, stale response passed');
+
+// Footer range buttons deliberately return to the newest data, even when a normal timeframe
+// switch would preserve an old, separately loaded history window.
+const footer = view([bar(start)], { from: 0, to: 0 }, 86400);
+footer.state.tf = '1D';
+footer.timeframeWindow = true;
+footer.drawings = { setContext() {} };
+footer.hooks = {};
+let loadView = 'not loaded';
+let visible;
+footer.load = async (value) => {
+  loadView = value;
+  footer.loadGen++;
+  footer.timeframeWindow = false;
+  footer.bars = [bar(start), bar(start + 86400 * 10)];
+  footer.feed = { canLoadMore: false };
+};
+footer.chart.timeScale = () => ({ setVisibleRange: (r) => { visible = r; } });
+await footer.showRange('1M');
+assert.equal(loadView, null, 'a range-triggered timeframe change must not reuse the historical viewport');
+assert.equal(visible.to, start + 86400 * 10);
+assert.equal(footer.range, '1M');
+footer.timeframeWindow = true;
+loadView = 'not loaded';
+await footer.showRange('1M');
+assert.equal(loadView, undefined, 'the same timeframe reloads its latest data if it is in a history window');
+
+// A slow range load must not resize a different symbol or timeframe that has already taken over.
+let endLoad;
+footer.load = () => { footer.loadGen++; return new Promise((resolve) => { endLoad = resolve; }); };
+const previous = visible;
+const pendingRange = footer.showRange('1D');
+footer.loadGen++;
+endLoad();
+await pendingRange;
+assert.equal(visible, previous);
+console.log('footer range: latest window and stale-request protections passed');

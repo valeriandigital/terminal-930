@@ -2186,11 +2186,11 @@ export class ChartView {
   }
 
   /** Any timeframe: '45m', '4h', or typed forms such as '45', '240', 'D' (see timeframes.js). */
-  setTimeframe(tf) {
+  setTimeframe(tf, { preserveView = true } = {}) {
     const id = tfIdOf(tf);
     if (!id || id === this.state.tf) return null;
     this.range = null;
-    const view = this.replay ? null : (this.pendingTimeframeView || this.viewResetPending?.view || this.timeframeView());
+    const view = this.replay || !preserveView ? null : (this.pendingTimeframeView || this.viewResetPending?.view || this.timeframeView());
     if (this.replay && !this.replay.linked) {
       this.replay.bridgeSource = this.captureReplayBridge(tfById(id));
       this.replay.bridgeStep = null;
@@ -2261,9 +2261,15 @@ export class ChartView {
    */
   async showRange(id) {
     if (this.replay || !this.bars.length) return;
-    const loading = this.setTimeframe(RANGE_TF[id] || id);
+    // A quick range is relative to the latest market data, unlike ordinary timeframe switches
+    // which preserve a historical viewport. Leave any separately loaded historical window first.
+    const request = this.rangeRequest = (this.rangeRequest || 0) + 1;
+    const loading = this.setTimeframe(RANGE_TF[id] || id, { preserveView: false })
+      || (this.timeframeWindow || this.loadingFeed ? this.load() : null);
+    const gen = this.loadGen;
     if (loading) await loading;
-    if (!this.bars.length) return; // the load failed: keep the previous range state
+    const current = () => gen === this.loadGen && request === this.rangeRequest && !this.replay;
+    if (!current() || !this.bars.length || !this.feed) return; // the load failed or a newer request won
     // Count back from the last bar, not Date.now(): bar times are chart
     // times (they carry the feed's timezone offset), and on a weekend the
     // wall clock sits past the last bar, which would invert a 1D range.
@@ -2271,15 +2277,14 @@ export class ChartView {
     // chart time too, so the target stays in chart seconds throughout.
     const end = this.bars[this.bars.length - 1].time;
     const target = rangeStart(id, end);
-    const gen = this.loadGen;
     if (target == null) {
       this.chart.timeScale().fitContent();
     } else {
       for (let k = 0; k < 15 && this.feed?.canLoadMore && this.bars.length && this.bars[0].time > target; k++) {
         if (!(await this.loadOlder({ from: target }))) break;
-        if (gen !== this.loadGen) return; // the symbol or timeframe changed meanwhile
+        if (!current()) return; // the symbol, timeframe or requested range changed meanwhile
       }
-      if (gen !== this.loadGen || !this.bars.length) return;
+      if (!current() || !this.bars.length) return;
       const last = this.bars[this.bars.length - 1].time;
       this.chart.timeScale().setVisibleRange({ from: Math.max(target, this.bars[0].time), to: last });
     }
