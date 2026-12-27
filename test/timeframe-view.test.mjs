@@ -116,3 +116,46 @@ endLoad();
 await pendingRange;
 assert.equal(visible, previous);
 console.log('footer range: latest window and stale-request protections passed');
+
+// A symbol change keeps the number of visible bars (even at a historical position), but
+// anchors the next instrument at its latest visible bar and resets the price-scale lock.
+const symbol = view(Array.from({length: 500}, (_, i) => bar(start+i*86400)), {from: 30, to: 230}, 86400);
+symbol.hooks = {};
+symbol.toggleScaleLock = () => {};
+symbol.load = async (target) => { symbol.pendingTimeframeView = target; };
+symbol.setSymbol('YAHOO:AAA');
+assert.equal(symbol.pendingTimeframeView.width, 200);
+assert.equal(symbol.pendingTimeframeView.latest, true);
+assert.equal(symbol.pendingTimeframeView.right, 11);
+symbol.setSymbol('YAHOO:BBB'); // before prior load finished
+assert.equal(symbol.pendingTimeframeView.width, 200);
+symbol.bars = Array.from({length: 100}, (_, i) => bar(start+i*86400));
+assert.ok(symbol.positionTimeframeView(symbol.pendingTimeframeView));
+assert.deepEqual(symbol.chart.timeScale().getVisibleLogicalRange(), {from:-90,to:110});
+// In Replay "latest" means the last bar visible at the replay clock, never its hidden future.
+symbol.replay = {clock: start + 99*86400};
+assert.ok(symbol.positionTimeframeView(symbol.pendingTimeframeView));
+assert.deepEqual(symbol.chart.timeScale().getVisibleLogicalRange(), {from:-90,to:110});
+symbol.pendingTimeframeView = null;
+symbol.viewResetPending = null;
+symbol.bars = []; // missing ticker history must not discard the zoom
+symbol.setSymbol('YAHOO:CCC');
+assert.equal(symbol.pendingTimeframeView.width, 200);
+const near = view(Array.from({length: 100}, (_, i) => bar(start+i*86400)), {from: 85, to: 104.5}, 86400);
+near.replay = {};
+near.hooks = {};
+near.toggleScaleLock = () => {};
+near.load = async (target) => { near.pendingTimeframeView = target; };
+near.setSymbol('YAHOO:DDD');
+assert.equal(near.pendingTimeframeView.width, 19.5);
+assert.equal(near.pendingTimeframeView.right, 5.5);
+near.bars = Array.from({length: 300}, (_, i) => bar(start+i*86400));
+assert.ok(near.positionTimeframeView(near.pendingTimeframeView));
+assert.deepEqual(near.chart.timeScale().getVisibleLogicalRange(), {from:285,to:304.5});
+const close = view(Array.from({length: 100}, (_, i) => bar(start+i*86400)), {from: 10, to: 15}, 86400);
+close.hooks = {};
+close.toggleScaleLock = () => {};
+close.load = async target => { close.pendingTimeframeView = target; };
+close.setSymbol('YAHOO:EEE');
+assert.equal(close.pendingTimeframeView.right, 1, 'a very close zoom must still show the last bar');
+console.log('symbol view: zoom in/out, replay, rapid switches and empty history passed');

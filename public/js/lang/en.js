@@ -1660,6 +1660,8 @@ export default {
   'sc.momentum.capNA': 'Market cap: N/A',
   'sc.momentum.capHint': 'Historical market cap is unavailable; the live size filter is not applied in Replay.',
   'sc.momentum.strictVol': 'Requires actual 10-day average share volume; no current-volume or 3-month fallback',
+  'sc.momentum.advanced': 'More filters',
+  'sc.momentum.advancedHint': 'Dollar volume, EMA, volatility, open change and momentum rank. Number = active additional filters.',
   'sc.momentum.rankCoverage': 'Rank coverage: {known}/{total}',
   'sc.momentum.dvPeriod': 'Dollar volume period',
   'sc.momentum.dvHint': 'Close × volume; 5D = sum of last 5 visible sessions, Avg 20D = mean of last 20 visible sessions, including the current partial bar when present',

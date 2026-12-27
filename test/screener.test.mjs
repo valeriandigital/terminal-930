@@ -417,8 +417,9 @@ test('Replay panel shows cap N/A, preset selection and rank coverage, not live p
   const p=PRESETS.find(p=>p.id==='qull-0');
   const wrap={scrollTop:0,focus(){}};
   const body={innerHTML:'',querySelector:()=>wrap};
+  const status={textContent:'',title:''};
   const sc=Object.assign(Object.create(Screener.prototype),{
-    body,el:{hidden:false},state:{...p.filters},sort:p.sort,limit:300,
+    body,el:{hidden:false,querySelector:()=>status},state:{...p.filters},sort:p.sort,limit:300,
     data:{replay:true,market:'us',snapshotDate:'2022-06-21',fx:null,capCur:'USD',
       rows:[{s:'TEST',n:'Test',p:10,r1m:50,r3m:20,r6m:100,low1m:65,adr:5,av10:5e5,m:null,sig:[]}],
       insights:{up:1,down:0,above50:100,above200:100,newHighs:0,newLows:0,unusualVolume:0,sectors:[]}},
@@ -434,7 +435,16 @@ test('Replay panel shows cap N/A, preset selection and rank coverage, not live p
     assert.match(body.innerHTML,/value="none">No preset/);
     assert.match(body.innerHTML,/data-f="market"[^>]+ disabled/);
     assert.match(body.innerHTML,/value="qull-0" selected/);
-    assert.match(body.innerHTML,/Rank coverage: 1\/1/);
+    assert.equal(status.textContent,'Rank coverage: 1/1');
+    assert.match(body.innerHTML,/More filters · 1/);
+    assert.doesNotMatch(body.innerHTML,/data-f="rank"/);
+    assert.match(body.innerHTML,/<div class="sc-filters">[\s\S]*?data-copy/);
+    const advanced = {closest:s=>s==='[data-advanced]'};
+    sc.onClick({target:advanced});
+    assert.match(body.innerHTML,/class="sc-filters sc-extra-filters"/);
+    assert.match(body.innerHTML,/value="low1m" selected/);
+    sc.onClick({target:advanced});
+    assert.doesNotMatch(body.innerHTML,/data-f="rank"/);
     assert.equal(sc.shown.length,1);
     sc.save=()=>{};
     sc.onChange({target:{dataset:{f:'preset'},value:'none'}});

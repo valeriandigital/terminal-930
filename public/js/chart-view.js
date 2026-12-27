@@ -2090,18 +2090,26 @@ export class ChartView {
   // --- public actions (called by the app shell) ----------------------------------------
   setSymbol(full) {
     if (full === this.state.symbol) return Promise.resolve();
+    // Keep the horizontal zoom, not the previous symbol's date or price range.
+    // Pending views also cover fast consecutive symbol/timeframe switches before the next paint.
+    const previous = this.pendingTimeframeView || this.viewResetPending?.view || this.timeframeView() || this.lastSymbolView;
+    const view = previous ? { ...previous, latest: true,
+      right: previous.latest && previous.right >= 0 && previous.right < previous.width
+        ? previous.right : Math.min((this.futureBars || 10) + 1, previous.width * 0.2) } : null;
+    this.lastSymbolView = view; // retain zoom if an intervening ticker has no history
     this.state.symbol = full;
     this.range = null;
     this.toggleScaleLock(false); // a price range belongs to its symbol: the next one trades elsewhere
-    const loaded = this.load();
+    const loaded = this.load(view);
     this.hooks.onSymbol?.(this, full);
     return loaded;
   }
 
   /** Right edge of the current view, kept by real time rather than bar index across timeframes. */
   timeframeView() {
+    if (!this.bars?.length) return null;
     const range = this.chart.timeScale().getVisibleLogicalRange();
-    if (!range || !this.bars.length) return null;
+    if (!range) return null;
     const i = Math.max(0, Math.min(this.bars.length - 1, Math.floor(range.to)));
     const end = this.barUtc(this.bars[i]) + (this.renderedTfSec || this.tf.sec);
     return { end, width: Math.max(1, range.to - range.from), right: range.to - i, latest: !this.timeframeWindow && i === this.bars.length - 1 };
@@ -2109,7 +2117,7 @@ export class ChartView {
 
   /** Positions the new timeframe on the same real-time right edge. */
   positionTimeframeView(view) {
-    if (!view || this.replay || !this.bars.length) return false;
+    if (!view || (this.replay && !view.latest) || !this.bars.length) return false;
     const target = view.end + (this.meta.tzOffset || 0) - 1;
     if (!view.latest && this.bars[0].time > target) return false;
     const i = view.latest ? this.bars.length - 1 : Math.max(0, this.indexAtOrBefore(target));

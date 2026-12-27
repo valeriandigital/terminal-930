@@ -208,6 +208,8 @@ export class Screener {
 
   showScanning() {
     const m = this.state.market;
+    const status = this.el.querySelector('.sc-updated');
+    status.title = status.textContent = '';
     this.body.innerHTML = m === 'us'
       ? `<div class="st-empty"><b>${t('sc.scanning')}</b><span>${t('sc.scanningBody')}</span></div>`
       : `<div class="st-empty"><b>${esc(marketName(m))}</b><span>${esc(t('hm.loadingMarket', { market: marketName(m) }))}</span></div>`;
@@ -216,7 +218,7 @@ export class Screener {
   stopLoadStatus() {
     clearInterval(this.loadStatusTimer);
     this.loadStatusTimer = null;
-    for (const el of this.body.querySelectorAll('.sc-loading')) el.classList.remove('sc-loading');
+    for (const el of this.el.querySelectorAll('.sc-loading')) el.classList.remove('sc-loading');
   }
 
   showLoadStatus(request) {
@@ -230,9 +232,10 @@ export class Screener {
           ? `${this.replayResolution} · ${point.date} · ${instantText(point.at * 1000, 'America/New_York', locale)}`
           : point.date
         : '';
-      const status = this.data ? this.body.querySelector('.sc-updated') : this.body.querySelector('.st-empty span');
+      const status = this.data ? this.el.querySelector('.sc-updated') : this.body.querySelector('.st-empty span');
       if (status) {
         status.textContent = [this.data ? t('sc.scanning') : t('sc.scanningBody'), target, seconds ? `${seconds}s` : ''].filter(Boolean).join(' · ');
+        status.title = status.textContent;
         status.classList.add('sc-loading');
       }
     };
@@ -423,8 +426,8 @@ export class Screener {
         if (!this.data) {
           this.body.innerHTML = `<div class="st-empty"><b>${t('sc.loadError')}</b><span>${esc(message)}</span></div>`;
         } else {
-          const status = this.body.querySelector('.sc-updated');
-          if (status) status.textContent = message;
+          const status = this.el.querySelector('.sc-updated');
+          if (status) status.title = status.textContent = message;
         }
       } finally {
         clearTimeout(timeout);
@@ -491,6 +494,11 @@ export class Screener {
   }
 
   onClick(e) {
+    if (e.target.closest('[data-advanced]')) {
+      this.advancedOpen = !this.advancedOpen;
+      this.render();
+      return;
+    }
     const idea = e.target.closest('[data-idea]');
     if (idea) {
       this.state.idea = idea.dataset.idea; Object.assign(this.state, MOMENTUM_DEFAULTS); this.sort = null; this.limit = ROWS; this.selected = -1;
@@ -601,20 +609,24 @@ export class Screener {
     // Keep the table's scroll position and keyboard focus across refreshes.
     const oldWrap = this.body.querySelector('.sc-table-wrap');
     const scroll = oldWrap?.scrollTop || 0;
+    const scrollSelectors = ['.sc-ideas', '.sc-filter-controls', '.sc-extra-filters', '.sc-table-wrap'];
+    const offsets = scrollSelectors.map(sel => this.body.querySelector(sel)?.scrollLeft || 0);
     const focused = !!oldWrap && document.activeElement === oldWrap;
-    const updated = d.replay
-      ? `${t('app.status.replay')} · ${d.snapshotDate || '—'}${Number.isFinite(d.snapshotAt) ? ` · ${instantText(d.snapshotAt * 1000, 'America/New_York', locale)}` : ''}`
-      : instantText(d.updated, appZone(), locale, true);
+    const updated = d.replay ? '' : instantText(d.updated, appZone(), locale, true);
     const progress = !d.replay && d.tech.done < d.tech.total
       ? [t('sc.calcTrends', { done: d.tech.done.toLocaleString(locale), total: d.tech.total.toLocaleString(locale) })] : [];
     const rankKey = st.rank || (RANKS.includes(sort[0]) ? sort[0] : '');
     if (us && rankKey) progress.push(t('sc.momentum.rankCoverage', { known: d.rows.filter((r) => Number.isFinite(r[rankKey])).length.toLocaleString(locale), total: d.rows.length.toLocaleString(locale) }));
-    const techNote = progress.length ? ` · ${progress.join(' · ')}` : '';
+    const status = this.el.querySelector('.sc-updated');
+    const statusText = [d.replay ? '' : `${d.limited ? `${t('sc.limited')} · ` : ''}${t('sc.updated', { time: updated })}`, ...progress].filter(Boolean).join(' · ');
+    status.textContent = statusText;
+    status.title = statusText;
+    const advancedCount = [st.turnoverMin, st.emaRule, st.volatilityMin, st.openMoveMin, st.rank].filter(Boolean).length;
     const count = all.length > this.shown.length
       ? `${t('sc.matchesCapped', { n: all.length.toLocaleString(locale), max: this.shown.length })} <button class="sc-stat link" data-more>${t('sc.showAll')}</button>`
       : t('sc.matches', { n: all.length.toLocaleString(locale) });
     this.body.innerHTML = `
-      <div class="sc-overview"><div class="sc-insights">
+      <div class="sc-insights">
         <div class="sc-breadth" title="${esc(t('sc.breadthTitle'))}">
           <span class="up">${t('sc.up', { n: i.up.toLocaleString(locale) })}</span>
           <span class="sc-bar"><i style="width:${breadth}%"></i></span>
@@ -627,13 +639,10 @@ export class Screener {
         <button class="sc-stat link" data-idea="unusual">${t('sc.idea.unusual')} <b>${i.unusualVolume}</b></button>
         ${d.replay ? '' : `<button class="sc-stat link" data-idea="earnings">${t('sc.idea.earnings')} <b>${i.earnings}</b></button>`}
       </div>
-      <div class="sc-sectors">${i.sectors.slice(0, 4).map(sectorChip).join('')}<span class="sc-dots">…</span>${i.sectors.slice(-3).map(sectorChip).join('')}</div></div>
-      <div class="sc-idea-row"><div class="sc-ideas" role="tablist">${ideas.map((x) => `<button data-idea="${x.id}" class="${x.id === st.idea ? 'on' : ''}" title="${esc(x.hint)}">${esc(x.label)}</button>`).join('')}</div>
-        <span class="muted sc-count">${count}</span>
-        ${all.length ? `<button class="sc-stat link" data-copy title="${esc(t('sc.copyTitle', { n: all.length.toLocaleString(locale) }))}">${t('sc.copy')}</button>` : ''}
-        <span class="muted sc-updated">${d.replay ? updated + techNote : `${d.limited ? `${t('sc.limited')} · ` : ''}${t('sc.updated', { time: updated })}${techNote}`}</span>
-      </div>
+      <div class="sc-sectors">${i.sectors.slice(0, 4).map(sectorChip).join('')}<span class="sc-dots">…</span>${i.sectors.slice(-3).map(sectorChip).join('')}</div>
+      <div class="sc-ideas" role="tablist">${ideas.map((x) => `<button data-idea="${x.id}" class="${x.id === st.idea ? 'on' : ''}" title="${esc(x.hint)}">${esc(x.label)}</button>`).join('')}</div>
       <div class="sc-filters">
+        <div class="sc-filter-controls">
         ${us ? `<select class="select" data-f="preset" aria-label="${esc(t('sc.momentum.presets'))}" title="${esc(t('sc.momentum.presetHint'))}"><option value="none"${presetValue === 'none' ? ' selected' : ''}>${esc(t('sc.momentum.none'))}</option><option value="custom" disabled${presetValue === 'custom' ? ' selected' : ''}>${esc(t('sc.momentum.custom'))}</option>${PRESETS.map(p => `<option value="${p.id}"${presetValue === p.id ? ' selected' : ''}${d.replay && p.id === 'luk-premarket' ? ' disabled' : ''}>${esc(p.label + (d.replay && p.id === 'luk-premarket' ? ' (Live only)' : ''))}</option>`).join('')}</select>` : ''}
         <select class="select" data-f="market" aria-label="${esc(t('hm.market'))}" title="${esc(d.replay ? t('sc.momentum.replayUS') : t('hm.market'))}"${d.replay ? ' disabled' : ''}>${MARKETS.map(([k, name]) => `<option value="${k}"${k === st.market ? ' selected' : ''}>${esc(name)}</option>`).join('')}</select>
         ${d.replay ? `<span class="muted" title="${esc(t('sc.momentum.capHint'))}">${esc(t('sc.momentum.capNA'))}</span>` : `<select class="select" data-f="cap" aria-label="${esc(t('sc.capLabel'))}">${option(CAPS, st.cap)}</select>`}
@@ -641,14 +650,19 @@ export class Screener {
         <label class="sc-price">ADR ≥ <input type="number" min="0" step="0.5" data-f="adrMin" value="${st.adrMin || ''}" placeholder="0"></label>
         <select class="select" data-f="sector" aria-label="${esc(t('sc.sectorLabel'))}"><option value="">${t('sc.allSectors')}</option>${sectors.map((s) => `<option value="${esc(s)}"${s === st.sector ? ' selected' : ''}>${esc(sectorName(s))}</option>`).join('')}</select>
         <label class="sc-price">${t('sc.priceMin')} <input type="number" min="0" step="1" data-f="priceMin" value="${Number(st.priceMin) || ''}" placeholder="0"></label>
-        ${us ? `
+        </div>
+        ${us ? `<button class="sc-stat sc-advanced-toggle${advancedCount ? ' active' : ''}" data-advanced aria-expanded="${!!this.advancedOpen}" title="${esc(t('sc.momentum.advancedHint'))}">${esc(t('sc.momentum.advanced'))}${advancedCount ? ` · ${advancedCount}` : ''} ${this.advancedOpen ? '▴' : '▾'}</button>` : ''}
+        <span class="muted sc-count">${count}</span>
+        ${all.length ? `<button class="sc-stat link" data-copy title="${esc(t('sc.copyTitle', { n: all.length.toLocaleString(locale) }))}">${t('sc.copy')}</button>` : ''}
+      </div>
+      ${us && this.advancedOpen ? `<div class="sc-filters sc-extra-filters">
         <select class="select" data-f="turnoverPeriod" aria-label="${esc(t('sc.momentum.dvPeriod'))}" title="${esc(t('sc.momentum.dvHint'))}">${selectOptions([['dv','DV 1D'],['dv5','DV 5D'],['dv20','Avg DV 20D']], st.turnoverPeriod)}</select>
         <label class="sc-price" title="${esc(t('sc.momentum.dvHint'))}">≥ $<input type="number" min="0" step="5" data-f="turnoverMin" value="${Number(st.turnoverMin) || ''}" placeholder="0"> M</label>
         <select class="select" data-f="emaRule" aria-label="EMA" title="${esc(t('sc.momentum.emaHint'))}">${selectOptions([['','EMA: Any'],['21-50','Price ≥ EMA21 / > EMA50'],['leading','EMA 9 > 21 > 50']], st.emaRule)}</select>
         <label class="sc-price" title="${esc(t('sc.momentum.volHint'))}">Vol 5D ≥ <input type="number" min="0" step="0.5" data-f="volatilityMin" value="${Number(st.volatilityMin) || ''}" placeholder="0">%</label>
         <label class="sc-price" title="${esc(t('sc.momentum.openHint'))}">|Open Δ| > <input type="number" min="0" step="0.5" data-f="openMoveMin" value="${Number(st.openMoveMin) || ''}" placeholder="0">%</label>
-        <select class="select" data-f="rank" aria-label="${esc(t('sc.momentum.rankHint'))}" title="${esc(t('sc.momentum.rankHint'))}">${selectOptions([['','Rank: Any'],['r1m','Top 2% · 1M'],['r3m','Top 2% · 3M'],['r6m','Top 2% · 6M'],['low1m','Top 2% · 1M low'],['low3m','Top 2% · 3M low'],['low6m','Top 2% · 6M low']], st.rank)}</select>` : ''}
-      </div>
+        <select class="select" data-f="rank" aria-label="${esc(t('sc.momentum.rankHint'))}" title="${esc(t('sc.momentum.rankHint'))}">${selectOptions([['','Rank: Any'],['r1m','Top 2% · 1M'],['r3m','Top 2% · 3M'],['r6m','Top 2% · 6M'],['low1m','Top 2% · 1M low'],['low3m','Top 2% · 3M low'],['low6m','Top 2% · 6M low']], st.rank)}</select>
+      </div>` : ''}
       <div class="sc-table-wrap" tabindex="0" aria-label="${esc(t('sc.tableLabel'))}">
         ${this.shown.length ? `<table class="sc-table">
           <thead><tr>${columns.map(([k, label]) => `<th data-sort="${k}" class="${sort[0] === k ? `sorted ${sort[1] > 0 ? 'asc' : 'desc'}` : ''}">${label}</th>`).join('')}</tr></thead>
@@ -657,6 +671,10 @@ export class Screener {
       </div>`;
     const wrap = this.body.querySelector('.sc-table-wrap');
     wrap.scrollTop = scroll;
+    scrollSelectors.forEach((sel, n) => {
+      const row = this.body.querySelector(sel);
+      if (row) row.scrollLeft = offsets[n];
+    });
     if (focused) wrap.focus({ preventScroll: true });
   }
 }
