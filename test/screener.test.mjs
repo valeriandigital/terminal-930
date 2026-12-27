@@ -1,7 +1,7 @@
 // Tests for the stock screener: metrics, signals, insights (lib/screener.mjs) and the
 // ideas/filters/sorting in the panel (public/js/screener.js).
 import assert from 'node:assert/strict';
-import { rsi, technicals, signals, buildRow, insights, dailyActivity, dollarVolume, liveMomentum } from '../lib/screener.mjs';
+import { rsi, technicals, signals, buildRow, insights, dailyActivity, dollarVolume, liveMomentum, lowMomentum } from '../lib/screener.mjs';
 import { adr, adrFromRatios, AdrStore } from '../lib/adr.mjs';
 import { applyScreen, IDEAS, fmtCap, PRESETS, availablePresets, Screener } from '../public/js/screener.js';
 import { historicalScreenerRow, buildReplayScreener } from '../lib/screener-replay.mjs';
@@ -356,14 +356,23 @@ test('Luk presets have their own filters: no ADR20 in Leader, exact EMA rule and
 });
 
 test('Qullamaggie ranks independently before filters, excludes missing/negative returns, includes ties', () => {
-  const pool = Array.from({length:100},(_,i)=>({s:String(i),r1m:100-i,r3m:i,r6m:100-i,p:10,adr:5,av10:5e5,m:3e8,sig:[]}));
-  pool.push({...pool[0],s:'tie',r1m:99,r3m:null,r6m:null});
+  const pool = Array.from({length:100},(_,i)=>({s:String(i),low1m:100-i,low3m:i,low6m:100-i,p:10,adr:5,av10:5e5,m:3e8,sig:[]}));
+  pool.push({...pool[0],s:'tie',low1m:99,low3m:null,low6m:null});
   pool[0].adr=1;
   const one=PRESETS.find(p=>p.id==='qull-0'), three=PRESETS.find(p=>p.id==='qull-1');
   assert.deepEqual(applyScreen(pool.slice(0,100),one.filters,one.sort).map(r=>r.s),['1']);
   assert.deepEqual(applyScreen(pool,three.filters,three.sort).map(r=>r.s),['99','98']);
   assert.deepEqual(applyScreen(pool,one.filters,one.sort).map(r=>r.s),['1','tie']);
-  assert.equal(applyScreen(pool.map(r=>({...r,r1m:-1})),one.filters,one.sort).length,0);
+  assert.equal(applyScreen(pool.map(r=>({...r,low1m:-1})),one.filters,one.sort).length,0);
+});
+
+test('Low momentum uses actual lows in independent windows, not close-to-close returns', () => {
+  const bars = Array.from({length: 126}, () => ({low: 80}));
+  bars[0].low=20; bars[59].low=40; bars[104].low=50;
+  assert.deepEqual(lowMomentum(bars,100), {low1m:100,low3m:150,low6m:400});
+  assert.equal(lowMomentum(bars.slice(-21),100).low1m,null);
+  bars[125].low=null;
+  assert.equal(lowMomentum(bars,100).low6m,null);
 });
 
 test('Replay new metrics ignore future daily bars and use only visible intraday state', () => {
@@ -376,6 +385,7 @@ test('Replay new metrics ignore future daily bars and use only visible intraday 
   assert.equal(r.dv,210e6);
   assert.equal(r.dv5,618e6);
   assert.equal(r.dv20,107.4e6);
+  assert.ok(Math.abs(r.low1m - 5) < 1e-10);
   assert.equal(r.pre,null);
   assert.equal(r.adr,4);
   assert.equal(r.ema50,ema([...bars.slice(0,-1).map(b=>b.close),105],50).at(-1));
@@ -398,8 +408,8 @@ test('mode switching preserves independent filters and rank sort without request
     assert.deepEqual(sc.state,PRESETS[0].filters);
     assert.deepEqual(sc.sort,PRESETS[0].sort);
     sc.setReplayPoint(replay);
-    assert.equal(sc.state.rank,'r6m');
-    assert.deepEqual(sc.sort,['r6m',-1]);
+    assert.equal(sc.state.rank,'low6m');
+    assert.deepEqual(sc.sort,['low6m',-1]);
   } finally { if(original===undefined) delete globalThis.localStorage; else globalThis.localStorage=original; }
 });
 
@@ -410,7 +420,7 @@ test('Replay panel shows cap N/A, preset selection and rank coverage, not live p
   const sc=Object.assign(Object.create(Screener.prototype),{
     body,el:{hidden:false},state:{...p.filters},sort:p.sort,limit:300,
     data:{replay:true,market:'us',snapshotDate:'2022-06-21',fx:null,capCur:'USD',
-      rows:[{s:'TEST',n:'Test',p:10,r1m:50,r3m:20,r6m:100,adr:5,av10:5e5,m:null,sig:[]}],
+      rows:[{s:'TEST',n:'Test',p:10,r1m:50,r3m:20,r6m:100,low1m:65,adr:5,av10:5e5,m:null,sig:[]}],
       insights:{up:1,down:0,above50:100,above200:100,newHighs:0,newLows:0,unusualVolume:0,sectors:[]}},
     getActiveSymbol:()=>null,
   });
@@ -418,11 +428,22 @@ test('Replay panel shows cap N/A, preset selection and rank coverage, not live p
   try {
     sc.render();
     assert.match(body.innerHTML,/Market cap: N\/A/);
-    assert.doesNotMatch(body.innerHTML,/data-f="cap"|luk-premarket|Premkt %/);
+    assert.doesNotMatch(body.innerHTML,/data-f="cap"|Premkt %/);
+    assert.match(body.innerHTML,/value="luk-premarket" disabled>Luk · Premarket \(Live only\)/);
+    assert.match(body.innerHTML,/From low 1M/);
+    assert.match(body.innerHTML,/value="none">No preset/);
     assert.match(body.innerHTML,/data-f="market"[^>]+ disabled/);
     assert.match(body.innerHTML,/value="qull-0" selected/);
     assert.match(body.innerHTML,/Rank coverage: 1\/1/);
     assert.equal(sc.shown.length,1);
+    sc.save=()=>{};
+    sc.onChange({target:{dataset:{f:'preset'},value:'none'}});
+    assert.equal(sc.state.rank,'');
+    assert.equal(sc.state.adrMin,0);
+    assert.equal(sc.state.vol,0);
+    assert.equal(sc.state.cap,0);
+    assert.equal(sc.sort,null);
+    assert.match(body.innerHTML,/value="none" selected/);
   } finally { if(doc===undefined) delete globalThis.document; else globalThis.document=doc; }
 });
 
@@ -432,13 +453,14 @@ test('Replay panel shows cap N/A, preset selection and rank coverage, not live p
     const file=path.join(dir,'adr20.json');
     const old=Array.from({length:20},(_,i)=>[`2026-01-${String(i+1).padStart(2,'0')}`,1.05]);
     await writeFile(file,JSON.stringify({TEST:[Date.now(),old]}));
-    const store=new AdrStore({dir,load:async()=>old.map(([date,ratio])=>({date,ratio,dv:1e6}))});
+    const store=new AdrStore({dir,load:async()=>old.map(([date,ratio])=>({date,ratio,dv:1e6,low:20}))});
     await store.read();
     assert.equal(adrFromRatios(store.peek('TEST')),5);
     assert.equal(store.needsRefresh('TEST'),true);
     await store.get('TEST'); await store.write();
     const raw=JSON.parse(await readFile(file,'utf8'));
     assert.equal(raw.TEST[1][0][2],1e6);
+    assert.equal(raw.TEST[1][0][3],20);
     const reopened=new AdrStore({dir,load:async()=>[]});
     await reopened.read();
     assert.equal(reopened.isFresh('TEST'),true);

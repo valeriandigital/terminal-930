@@ -1260,29 +1260,31 @@ select.ts-open { border-color: var(--accent); }
 .sc-sub { font-size: 12px; margin-left: 8px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .sc-replay-resolution { width: 58px; height: 26px; margin-left: 6px; font-size: 12px; flex: none; }
 .sc-body { flex: 1; min-height: 0; display: flex; flex-direction: column; overflow: hidden; }
-.sc-insights { display: flex; flex-wrap: wrap; align-items: center; gap: 2px 14px; padding: 4px 12px; border-bottom: 1px solid var(--border); font-size: 12px; flex: none; }
+.sc-overview { display: flex; align-items: center; flex-wrap: wrap; gap: 2px 12px; padding: 3px 8px; border-bottom: 1px solid var(--border); flex: none; }
+.sc-insights { display: flex; flex-wrap: wrap; align-items: center; gap: 2px 9px; font-size: 12px; }
 .sc-breadth { display: flex; align-items: center; gap: 6px; font-weight: 600; }
-.sc-bar { width: 120px; height: 6px; border-radius: 3px; background: var(--down); overflow: hidden; }
+.sc-bar { width: 86px; height: 6px; border-radius: 3px; background: var(--down); overflow: hidden; }
 .sc-bar i { display: block; height: 100%; background: var(--up); }
 .sc-stat { color: var(--muted); white-space: nowrap; }
 .sc-stat b { color: var(--text-strong); font-weight: 600; margin-left: 3px; }
 .sc-stat.link { padding: 2px 6px; border-radius: 6px; }
 .sc-stat.link:hover { background: var(--panel-2); color: var(--text); }
-.sc-sectors { display: flex; gap: 4px; padding: 5px 12px 0; overflow-x: auto; scrollbar-width: none; flex: none; font-size: 12px; }
-.sc-sector { white-space: nowrap; padding: 3px 8px; border-radius: 12px; background: var(--panel-2); color: var(--text); }
+.sc-sectors { display: flex; gap: 4px; padding: 0; overflow-x: auto; scrollbar-width: thin; min-width: 0; font-size: 12px; }
+.sc-sector { white-space: nowrap; padding: 2px 6px; border-radius: 12px; background: var(--panel-2); color: var(--text); }
 .sc-sector b { font-weight: 600; margin-left: 4px; }
 .sc-sector.on { box-shadow: inset 0 0 0 1px var(--accent); }
 .sc-dots { color: var(--muted); align-self: center; padding: 0 2px; }
-.sc-ideas { display: flex; gap: 4px; padding: 6px 12px 2px; overflow-x: auto; scrollbar-width: none; flex: none; }
-.sc-ideas::-webkit-scrollbar, .sc-sectors::-webkit-scrollbar { display: none; }
-.sc-ideas button { white-space: nowrap; padding: 3px 10px; border-radius: 14px; border: 1px solid var(--border); color: var(--text); font-size: 12.5px; }
+.sc-idea-row { display: flex; align-items: center; flex-wrap: wrap; gap: 2px 8px; padding: 3px 8px 0; flex: none; }
+.sc-ideas { display: flex; gap: 3px; flex-wrap: wrap; min-width: 0; }
+.sc-ideas button { white-space: nowrap; padding: 2px 7px; border-radius: 12px; border: 1px solid var(--border); color: var(--text); font-size: 12px; }
 .sc-ideas button:hover { background: var(--panel-2); }
 .sc-ideas button.on { background: var(--accent); border-color: var(--accent); color: var(--on-accent); }
-.sc-filters { display: flex; align-items: center; gap: 8px; padding: 2px 12px 4px; flex: none; font-size: 12px; flex-wrap: wrap; }
-.sc-filters .select { height: 26px; font-size: 12px; }
-.sc-price input { width: 64px; height: 26px; margin-left: 4px; padding: 0 6px; border: 1px solid var(--border); border-radius: var(--radius); background: var(--panel); color: var(--text); }
+.sc-filters { display: flex; align-items: center; gap: 3px 6px; padding: 3px 8px; flex: none; font-size: 12px; flex-wrap: wrap; }
+.sc-filters .select { height: 24px; font-size: 12px; padding: 0 19px 0 5px; background-position: right 4px center; }
+.sc-price { white-space: nowrap; }
+.sc-price input { width: 46px; height: 24px; margin-left: 2px; padding: 0 3px; border: 1px solid var(--border); border-radius: var(--radius); background: var(--panel); color: var(--text); }
 .sc-count { margin-left: 4px; }
-.sc-updated { font-size: 11.5px; }
+.sc-updated { font-size: 11.5px; margin-left: auto; }
 .sc-loading { align-self: center; display: inline-flex; align-items: center; gap: 5px; padding: 1px 6px; border-radius: 8px; color: var(--down) !important; background: color-mix(in srgb, var(--down) 9%, transparent); box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--down) 32%, transparent); }
 .sc-loading::before { content: ''; width: 6px; height: 6px; flex: none; border-radius: 50%; background: currentColor; animation: sc-loading-pulse 1s ease-in-out infinite; }
 @keyframes sc-loading-pulse { 50% { opacity: 0.25; } }

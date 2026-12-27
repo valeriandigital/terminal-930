@@ -115,6 +115,27 @@ ok('all four rectangle corners resize independently, in every placement directio
   }
 });
 
+ok('rectangle fill does not intercept chart panning or an AVWAP anchor; edges still move it', () => {
+  const l = makeLayer();
+  const av = place(l, 'avwap', { x: 300, y: 200 });
+  const rect = place(l, 'rect', { x: 100, y: 200 }, { x: 600, y: 650 });
+  l.select(null);
+  assert.equal(l.hitTest(400, 300), null);
+  assert.equal(l.beginDrag(400, 300), false);
+  l.select(rect.id);
+  assert.equal(l.beginDrag(400, 300), false);
+  l.select(null);
+  const [, x, y] = l._handles(av)[0];
+  assert.equal(l.hitTest(x, y), av.id);
+  assert.ok(l.beginDrag(x, y));
+  assert.equal(l.drag.item.id, av.id);
+  l.endDrag();
+  assert.ok(l.beginDrag(400, 200));
+  assert.equal(l.drag.item.id, rect.id);
+  assert.equal(l.drag.handle, 'body');
+  l.endDrag();
+});
+
 ok('a rectangle corner respects the magnet, a lock and the nearest handle', () => {
   const l = makeLayer();
   const d = place(l, 'rect', { x: 100, y: 200 }, { x: 500, y: 205 });

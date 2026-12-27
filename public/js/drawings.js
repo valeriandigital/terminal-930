@@ -1111,7 +1111,14 @@ export class DrawingLayer {
         const [a, b, c, e] = extend(x1, y1, x2, y2, d.type === 'extended', Math.max(this.chart.timeScale().width(), x), y);
         return distToSegment(x, y, a, b, c, e);
       }
-      case 'rect': case 'measure':
+      case 'rect':
+        if (x1 == null || x2 == null || y2 == null) return null;
+        // Fill is visual only: pan the chart or pick another drawing through it.
+        return Math.min(distToSegment(x, y, x1, y1, x2, y1),
+          distToSegment(x, y, x2, y1, x2, y2),
+          distToSegment(x, y, x2, y2, x1, y2),
+          distToSegment(x, y, x1, y2, x1, y1));
+      case 'measure':
         return x1 == null || x2 == null || y2 == null ? null : inBox(x1, y1, x2, y2) ? 0 : null;
       case 'long': case 'short': {
         // A few pixels of margin, so even a very thin position can be picked up.
