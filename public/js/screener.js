@@ -49,31 +49,41 @@ const RANKS = ['r1m', 'r3m', 'r6m', ...LOW_RANKS];
 const PRESET_BASE = { ...MOMENTUM_DEFAULTS, idea: 'all', market: 'us', cap: 1e8, vol: 0, strictVolume: true, adrMin: 0, priceMin: 0, sector: '' };
 const preset = (id, label, filters, sort) => ({ id, label, filters: { ...PRESET_BASE, ...filters }, sort });
 export const PRESETS = [
-  preset('luk-leader', 'Luk · Leader', { vol: 5e5, turnoverPeriod: 'dv5', turnoverMin: 300 }, ['r1m', -1]),
+  preset('luk-leader', 'Luk · Leader', { vol: 5e5, turnoverPeriod: 'dvWeek', turnoverMin: 300 }, ['perf1m', -1]),
   preset('luk-potent', 'Luk · Potent', { turnoverMin: 50, emaRule: '21-50', volatilityMin: 3.5, openMoveMin: 0.5 }, ['c', -1]),
   preset('luk-premarket', 'Luk · Premarket', { idea: 'premarket', vol: 5e5, turnoverMin: 50, volatilityMin: 3.5 }, ['pre', -1]),
   ...LOW_RANKS.map((rank, i) => preset(`qull-${i}`, `Qullamaggie · ${[1, 3, 6][i]}M`,
-    { cap: 3e8, vol: 5e5, adrMin: 5, priceMin: 5, rank }, [rank, -1])),
+    { cap: 0, adrMin: 5, turnoverMin: 10, rank }, [rank, -1])),
 ];
 export function availablePresets(replay) {
   return PRESETS.filter((p) => !replay || p.filters.idea !== 'premarket');
 }
 
-// Upgrade only an unchanged old Qullamaggie recipe, not independently edited screens.
+// Migrate unchanged old recipes; keep manual edits and ordinary return sorting.
 function migratePreset(state, sort) {
   const idx = ['r1m', 'r3m', 'r6m'].indexOf(state.rank);
-  if (idx === -1 || sort?.[0] !== state.rank || sort[1] !== -1) return sort;
-  const p = PRESETS.find(p => p.id === `qull-${idx}`);
-  if (!Object.entries(p.filters).every(([k, v]) => k === 'rank' || state[k] === v)) return sort;
-  state.rank = p.filters.rank;
-  return p.sort;
+  const lowIdx = LOW_RANKS.indexOf(state.rank);
+  const p = PRESETS.find(p => p.id === `qull-${idx >= 0 ? idx : lowIdx}`);
+  const matches = (filters) => Object.entries(filters).every(([k, v]) => state[k] === v);
+  if (p && sort?.[0] === state.rank && sort[1] === -1
+    && matches({ ...p.filters, cap: 3e8, vol: 5e5, priceMin: 5, turnoverMin: 0, rank: state.rank })) {
+    Object.assign(state, p.filters);
+    return p.sort;
+  }
+  const leader = PRESETS[0];
+  if (sort?.[0] === 'r1m' && sort[1] === -1 && matches({ ...leader.filters, turnoverPeriod: 'dv5' })) {
+    Object.assign(state, leader.filters);
+    return leader.sort;
+  }
+  if (state.turnoverPeriod === 'dv5') state.turnoverPeriod = 'dvWeek';
+  return sort;
 }
 
 const COLUMNS = [
   ['s', t('common.symbol')], ['p', t('common.price')], ['c', t('common.changePct')], ['adr', 'ADR'], ['rv', t('sc.col.relVol')], ['v', t('common.volume')],
   ['m', t('sc.col.mktCap')], ['d50', t('sc.col.vs50')], ['d200', t('sc.col.vs200')], ['h52', t('sc.col.from52h')], ['rsi', 'RSI'],
   ['r1m', t('sc.col.r1m')], ['r3m', '3M'], ['r6m', '6M'],
-  ['dv', 'DV 1D'], ['dv5', 'DV 5D'], ['dv20', 'Avg DV 20D'], ['volatility5', 'Vol 5D'], ['fromOpen', 'From open'], ['pre', 'Premkt %'], ['sig', t('sc.col.signals')],
+  ['dv', 'DV 1D'], ['dvWeek', 'DV 1W'], ['dv20', 'Avg DV 20D'], ['volatilityWeek', 'Vol 1W'], ['fromOpen', 'From open'], ['pre', 'Premkt %'], ['sig', t('sc.col.signals')],
 ];
 
 // Signal ids (from lib/screener.mjs) → [label in the UI language, tone].
@@ -121,14 +131,15 @@ export function applyScreen(rows, { idea = 'gainers', cap = 0, vol = 0, adrMin =
     ? rows.filter((r) => Number.isFinite(r[rank])).sort((a, b) => b[rank] - a[rank]) : null;
   const cutoff = ranked?.[Math.ceil(ranked.length * 0.02) - 1]?.[rank];
   const above = (value, threshold) => Number.isFinite(value) && value >= threshold;
+  const passes = (value, threshold) => Number.isFinite(value) && (strictVolume ? value > threshold : value >= threshold);
   const emaPass = (r) => emaRule === '21-50'
     ? above(r.p, r.ema21) && Number.isFinite(r.ema21) && Number.isFinite(r.ema50) && r.p > r.ema50
     : emaRule === 'leading' ? [r.ema9, r.ema21, r.ema50].every(Number.isFinite) && r.ema9 > r.ema21 && r.ema21 > r.ema50 : true;
   return rows
-    .filter((r) => (!cap || fx == null || (r.m || 0) * fx >= cap) && (strictVolume ? (!vol || above(r.av10, vol)) : ((r.av ?? r.v) || 0) >= vol)
-      && (!adrMin || (r.adr != null && r.adr >= adrMin)) && (!sector || r.sec === sector) && (r.p || 0) >= priceMin && def.filter(r)
-      && (!turnoverMin || above(r[turnoverPeriod], turnoverMin * 1e6)) && emaPass(r)
-      && (!volatilityMin || above(r.volatility5, volatilityMin))
+    .filter((r) => (!cap || fx == null || passes((r.m || 0) * fx, cap)) && (strictVolume ? (!vol || passes(r.av10, vol)) : ((r.av ?? r.v) || 0) >= vol)
+      && (!adrMin || passes(r.adr, adrMin)) && (!sector || r.sec === sector) && (r.p || 0) >= priceMin && def.filter(r)
+      && (!turnoverMin || passes(r[turnoverPeriod], turnoverMin * 1e6)) && emaPass(r)
+      && (!volatilityMin || passes(r.volatilityWeek, volatilityMin))
       && (!openMoveMin || (Number.isFinite(r.fromOpen) && Math.abs(r.fromOpen) > openMoveMin))
       && (!ranked || (Number.isFinite(cutoff) && r[rank] > 0 && above(r[rank], cutoff))))
     .sort((a, b) => {
@@ -562,7 +573,7 @@ export class Screener {
     const st = this.state;
     const us = st.market === 'us';
     const ideas = IDEAS.filter((x) => !(d.replay && x.id === 'earnings') && !(x.id === 'premarket' && (!us || d.replay)));
-    const columns = COLUMNS.filter(([key]) => (us || !['dv', 'dv5', 'dv20', 'volatility5', 'fromOpen', 'pre'].includes(key)) && !(d.replay && key === 'pre'));
+    const columns = COLUMNS.filter(([key]) => (us || !['dv', 'dvWeek', 'dv20', 'volatilityWeek', 'fromOpen', 'pre'].includes(key)) && !(d.replay && key === 'pre'));
     const all = applyScreen(d.rows, { ...st, fx: d.replay ? null : d.fx === undefined ? 1 : d.fx }, this.sort);
     const capCur = d.capCur || 'USD';
     this.all = all;
@@ -573,6 +584,7 @@ export class Screener {
     const lowKey = LOW_RANKS.includes(st.rank) ? st.rank : LOW_RANKS.includes(sort[0]) ? sort[0] : null;
     if (us && lowKey) columns.splice(columns.findIndex(([k]) => k === 'r1m'), 0,
       [lowKey, `From low ${[1, 3, 6][LOW_RANKS.indexOf(lowKey)]}M`]);
+    if (us && (sort[0] === 'perf1m' || st.turnoverPeriod === 'dvWeek')) columns.splice(columns.findIndex(([k]) => k === 'r1m'), 0, ['perf1m', 'Perf 1M']);
     const activePreset = presets.find((p) => Object.entries(p.filters).every(([k, v]) => (d.replay && k === 'cap') || st[k] === v)
       && p.sort[0] === sort[0] && p.sort[1] === sort[1]);
     const neutral = Object.entries(NO_PRESET).every(([k, v]) => (d.replay && k === 'cap') || st[k] === v)
@@ -582,7 +594,7 @@ export class Screener {
     const active = this.getActiveSymbol?.();
     const i = d.insights;
     const breadth = i.up + i.down ? Math.round((i.up / (i.up + i.down)) * 100) : 50;
-    const option = (list, cur) => list.map(([v, l]) => `<option value="${v}"${Number(cur) === v ? ' selected' : ''}>${l}</option>`).join('');
+    const option = (list, cur) => list.map(([v, l]) => `<option value="${v}"${Number(cur) === v ? ' selected' : ''}>${st.strictVolume ? l.replace('≥', '>') : l}</option>`).join('');
     const selectOptions = (items, value) => items.map(([v, label]) => `<option value="${v}"${v === value ? ' selected' : ''}>${esc(label)}</option>`).join('');
     const sectorChip = (s) => `<button class="sc-sector${st.sector === s.sec ? ' on' : ''}" data-sector="${esc(s.sec)}" title="${esc(t('sc.sectorTitle', { up: s.up, down: s.down }))}">
         ${esc(sectorName(s.sec))} <b class="${cls(s.change)}">${pct(s.change)}</b></button>`;
@@ -593,9 +605,9 @@ export class Screener {
           return `<td class="sc-sym" title="${esc([code !== r.s && r.s, r.n, r.sec && sectorName(r.sec), r.ind].filter(Boolean).join(' · '))}"><b>${esc(code)}</b><span>${esc(r.n || '')}</span></td>`;
         }
         case 'p': return `<td>${r.p != null ? r.p.toLocaleString(locale, { maximumFractionDigits: r.p < 1 ? 4 : 2, minimumFractionDigits: 2 }) : '—'}</td>`;
-        case 'c': case 'd50': case 'd200': case 'h52': case 'r1m': case 'r3m': case 'r6m': case 'low1m': case 'low3m': case 'low6m': case 'fromOpen': case 'pre': return `<td class="${cls(r[key])}">${pct(r[key])}</td>`;
-        case 'dv': case 'dv5': case 'dv20': return `<td>${r[key] == null ? '—' : '$' + formatVolume(r[key])}</td>`;
-        case 'volatility5': return `<td>${r[key] == null ? '—' : fixed(r[key], 1) + '%'}</td>`;
+        case 'c': case 'd50': case 'd200': case 'h52': case 'perf1m': case 'r1m': case 'r3m': case 'r6m': case 'low1m': case 'low3m': case 'low6m': case 'fromOpen': case 'pre': return `<td class="${cls(r[key])}">${pct(r[key])}</td>`;
+        case 'dv': case 'dvWeek': case 'dv20': return `<td>${r[key] == null ? '—' : '$' + formatVolume(r[key])}</td>`;
+        case 'volatilityWeek': return `<td>${r[key] == null ? '—' : fixed(r[key], 1) + '%'}</td>`;
         case 'adr': return `<td>${r.adr != null ? `${fixed(r.adr, 1)}%` : '—'}</td>`;
         case 'rv': return `<td class="${r.rv >= 2 ? 'hot' : ''}">${r.rv != null ? `${fixed(r.rv, 2)}×` : '—'}</td>`;
         case 'v': return `<td>${r.v != null ? formatVolume(r.v) : '—'}</td>`;
@@ -615,7 +627,7 @@ export class Screener {
     const updated = d.replay ? '' : instantText(d.updated, appZone(), locale, true);
     const progress = !d.replay && d.tech.done < d.tech.total
       ? [t('sc.calcTrends', { done: d.tech.done.toLocaleString(locale), total: d.tech.total.toLocaleString(locale) })] : [];
-    const rankKey = st.rank || (RANKS.includes(sort[0]) ? sort[0] : '');
+    const rankKey = st.rank || ([...RANKS, 'perf1m'].includes(sort[0]) ? sort[0] : '');
     if (us && rankKey) progress.push(t('sc.momentum.rankCoverage', { known: d.rows.filter((r) => Number.isFinite(r[rankKey])).length.toLocaleString(locale), total: d.rows.length.toLocaleString(locale) }));
     const status = this.el.querySelector('.sc-updated');
     const statusText = [d.replay ? '' : `${d.limited ? `${t('sc.limited')} · ` : ''}${t('sc.updated', { time: updated })}`, ...progress].filter(Boolean).join(' · ');
@@ -646,8 +658,8 @@ export class Screener {
         ${us ? `<select class="select" data-f="preset" aria-label="${esc(t('sc.momentum.presets'))}" title="${esc(t('sc.momentum.presetHint'))}"><option value="none"${presetValue === 'none' ? ' selected' : ''}>${esc(t('sc.momentum.none'))}</option><option value="custom" disabled${presetValue === 'custom' ? ' selected' : ''}>${esc(t('sc.momentum.custom'))}</option>${PRESETS.map(p => `<option value="${p.id}"${presetValue === p.id ? ' selected' : ''}${d.replay && p.id === 'luk-premarket' ? ' disabled' : ''}>${esc(p.label + (d.replay && p.id === 'luk-premarket' ? ' (Live only)' : ''))}</option>`).join('')}</select>` : ''}
         <select class="select" data-f="market" aria-label="${esc(t('hm.market'))}" title="${esc(d.replay ? t('sc.momentum.replayUS') : t('hm.market'))}"${d.replay ? ' disabled' : ''}>${MARKETS.map(([k, name]) => `<option value="${k}"${k === st.market ? ' selected' : ''}>${esc(name)}</option>`).join('')}</select>
         ${d.replay ? `<span class="muted" title="${esc(t('sc.momentum.capHint'))}">${esc(t('sc.momentum.capNA'))}</span>` : `<select class="select" data-f="cap" aria-label="${esc(t('sc.capLabel'))}">${option(CAPS, st.cap)}</select>`}
-        <select class="select" data-f="vol" aria-label="${esc(t('sc.volLabel'))}" title="${esc(st.strictVolume ? t('sc.momentum.strictVol') : t('sc.volLabel'))}">${option(VOLS, st.vol)}</select>${st.strictVolume ? '<span class="muted" title="' + esc(t('sc.momentum.strictVol')) + '">10D</span>' : ''}
-        <label class="sc-price">ADR ≥ <input type="number" min="0" step="0.5" data-f="adrMin" value="${st.adrMin || ''}" placeholder="0"></label>
+        <select class="select" data-f="vol" aria-label="${esc(t('sc.volLabel'))}" title="${esc(st.strictVolume ? t('sc.momentum.strictVol') : t('sc.volLabel'))}">${option(VOLS, st.vol)}</select>${st.strictVolume && st.vol ? '<span class="muted" title="' + esc(t('sc.momentum.strictVol')) + '">10D</span>' : ''}
+        <label class="sc-price">ADR ${st.strictVolume ? '>' : '≥'} <input type="number" min="0" step="0.5" data-f="adrMin" value="${st.adrMin || ''}" placeholder="0"></label>
         <select class="select" data-f="sector" aria-label="${esc(t('sc.sectorLabel'))}"><option value="">${t('sc.allSectors')}</option>${sectors.map((s) => `<option value="${esc(s)}"${s === st.sector ? ' selected' : ''}>${esc(sectorName(s))}</option>`).join('')}</select>
         <label class="sc-price">${t('sc.priceMin')} <input type="number" min="0" step="1" data-f="priceMin" value="${Number(st.priceMin) || ''}" placeholder="0"></label>
         </div>
@@ -656,10 +668,10 @@ export class Screener {
         ${all.length ? `<button class="sc-stat link" data-copy title="${esc(t('sc.copyTitle', { n: all.length.toLocaleString(locale) }))}">${t('sc.copy')}</button>` : ''}
       </div>
       ${us && this.advancedOpen ? `<div class="sc-filters sc-extra-filters">
-        <select class="select" data-f="turnoverPeriod" aria-label="${esc(t('sc.momentum.dvPeriod'))}" title="${esc(t('sc.momentum.dvHint'))}">${selectOptions([['dv','DV 1D'],['dv5','DV 5D'],['dv20','Avg DV 20D']], st.turnoverPeriod)}</select>
-        <label class="sc-price" title="${esc(t('sc.momentum.dvHint'))}">≥ $<input type="number" min="0" step="5" data-f="turnoverMin" value="${Number(st.turnoverMin) || ''}" placeholder="0"> M</label>
+        <select class="select" data-f="turnoverPeriod" aria-label="${esc(t('sc.momentum.dvPeriod'))}" title="${esc(t('sc.momentum.dvHint'))}">${selectOptions([['dv','DV 1D'],['dvWeek','DV 1W'],['dv20','Avg DV 20D']], st.turnoverPeriod)}</select>
+        <label class="sc-price" title="${esc(t('sc.momentum.dvHint'))}">${st.strictVolume ? '>' : '≥'} $<input type="number" min="0" step="5" data-f="turnoverMin" value="${Number(st.turnoverMin) || ''}" placeholder="0"> M</label>
         <select class="select" data-f="emaRule" aria-label="EMA" title="${esc(t('sc.momentum.emaHint'))}">${selectOptions([['','EMA: Any'],['21-50','Price ≥ EMA21 / > EMA50'],['leading','EMA 9 > 21 > 50']], st.emaRule)}</select>
-        <label class="sc-price" title="${esc(t('sc.momentum.volHint'))}">Vol 5D ≥ <input type="number" min="0" step="0.5" data-f="volatilityMin" value="${Number(st.volatilityMin) || ''}" placeholder="0">%</label>
+        <label class="sc-price" title="${esc(t('sc.momentum.volHint'))}">Vol 1W ${st.strictVolume ? '>' : '≥'} <input type="number" min="0" step="0.5" data-f="volatilityMin" value="${Number(st.volatilityMin) || ''}" placeholder="0">%</label>
         <label class="sc-price" title="${esc(t('sc.momentum.openHint'))}">|Open Δ| > <input type="number" min="0" step="0.5" data-f="openMoveMin" value="${Number(st.openMoveMin) || ''}" placeholder="0">%</label>
         <select class="select" data-f="rank" aria-label="${esc(t('sc.momentum.rankHint'))}" title="${esc(t('sc.momentum.rankHint'))}">${selectOptions([['','Rank: Any'],['r1m','Top 2% · 1M'],['r3m','Top 2% · 3M'],['r6m','Top 2% · 6M'],['low1m','Top 2% · 1M low'],['low3m','Top 2% · 3M low'],['low6m','Top 2% · 6M low']], st.rank)}</select>
       </div>` : ''}

@@ -2715,9 +2715,9 @@ export class ChartView {
       if (replayAsk) {
         this.askHistory(replayAsk, {
           resume: () => {
-            if (!this.replay || this.state.tf !== tf.id) return;
+            if (gen !== this.loadGen || !this.replay || this.state.tf !== tf.id) return;
             if (!this.replay.linked) this.replay.clock = replayClock;
-            this.load();
+            this.load(timeframeView);
           },
         });
       }
