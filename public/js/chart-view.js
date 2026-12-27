@@ -28,6 +28,7 @@ import { ScriptDrawings } from './script-drawings.js';
 import { collectScriptNotices } from './script-notices.js';
 import { esc, formatNumber, formatVolume, uid, withAlpha, fixed, decimalComma, store } from './util.js';
 import { t, lang, locale } from './i18n.js';
+import { retryHistory } from './history-retry.js';
 import { createTemplates, drawingStyleOf, stylePatch } from './templates.js';
 import { savedListHtml, bindSavedList, openPopover, closePopover, popoverOpen } from './saved-list.js';
 import { askConfirm } from './confirm-dialog.js';
@@ -586,7 +587,7 @@ export class ChartView {
         <button data-ha="yes" class="tb-btn ha-yes">${t('hist.download')}</button>
         <button data-ha="no" class="tb-btn">${t('hist.notNow')}</button>
       </div>
-      <div class="hist-loading" hidden>${t('hist.loadingOlder')}</div>
+      <button type="button" class="hist-loading" hidden>${t('hist.loadingOlder')}</button>
       <div class="replay-bar" hidden>
         <button type="button" class="rp-grip" title="${t('draw.favorites.move')}" aria-label="${t('draw.favorites.move')}"><svg viewBox="0 0 12 24" width="12" height="24" aria-hidden="true" fill="currentColor"><circle cx="4" cy="7" r="1"/><circle cx="8" cy="7" r="1"/><circle cx="4" cy="12" r="1"/><circle cx="8" cy="12" r="1"/><circle cx="4" cy="17" r="1"/><circle cx="8" cy="17" r="1"/></svg></button>
         <button data-rp="pick" title="${t('chart.replay.pickAgain')}" aria-label="${t('chart.replay.pickAgain')}">${ICON_CUT}</button>
@@ -1074,9 +1075,11 @@ export class ChartView {
     this.chart.timeScale().subscribeVisibleLogicalRangeChange((range) => {
       this.updateToLatest(range);
       this.loadOlderAhead(range);
+      this.loadNewerAhead(range);
       this.syncAlpacaHint(range);
     });
 
+    this.q('.hist-loading').addEventListener('click', () => this.historyRetry?.());
     const rpBar = this.q('.replay-bar');
     const banner = this.q('.rp-banner');
     this.replayFloat = floatingPanel(this.el, rpBar, rpBar.querySelector('.rp-grip'), REPLAY_POSITION_KEY,
@@ -2119,17 +2122,47 @@ export class ChartView {
     return true;
   }
 
+  /** A small recent tail lets a history window reconnect to live only at a shared candle. */
+  mergeHistoryTail(tail, bars) {
+    const byTime = new Map((tail || []).map(b => [b.time, b]));
+    for (const b of bars) byTime.set(b.time, b);
+    return [...byTime.values()].sort((a, b) => a.time - b.time).slice(-2000);
+  }
+
+  rememberHistoryTail(bars) {
+    this.timeframeTail = this.mergeHistoryTail(this.timeframeTail, bars);
+    this.timeframeLatestTime = this.timeframeTail.at(-1)?.time ?? this.timeframeLatestTime;
+  }
+
+  /** Report attempts in the existing history badge; one abort signal per chart generation. */
+  historyRequest(gen = this.loadGen) {
+    return {
+      signal: this.historyController?.signal,
+      onRetry: (attempt, total) => {
+        if (gen !== this.loadGen || !this.el) return;
+        const el = this.q('.hist-loading');
+        el.textContent = t('hist.retrying', { attempt, total });
+        el.hidden = false;
+      },
+    };
+  }
+
   /** Resolve the target history before replacing the visible series, including API-only feeds. */
-  async loadTimeframeBars(f, bars, view, tf, gen) {
-    const target = view.end + (this.meta.tzOffset || 0) - 1;
+  async loadTimeframeBars(f, bars, view, tf, gen, meta = this.meta) {
+    const target = view.end + (meta.tzOffset || 0) - 1;
     if (view.latest || !bars.length || bars[0].time <= target) return bars;
-    const span = Math.max(7 * DAY, Math.max(300, Math.ceil(view.width)) * tf.sec);
+    const span = Math.max(this.isCrypto ? 0 : 7 * DAY, Math.max(300, Math.ceil(view.width)) * tf.sec);
     const from = target - span;
+    const request = this.historyRequest(gen);
     if (f.loadWindow) {
-      const w = await f.loadWindow(from, Math.max(300, Math.ceil(span / tf.sec))).catch(() => null);
+      // Enough bars on BOTH sides of the old right edge, not just up to it.
+      const w = await retryHistory(() => f.loadWindow(from, Math.max(300, 2 * Math.ceil(span / tf.sec)), request), request);
       if (gen !== this.loadGen) return bars;
-      if (w?.bars.length && w.bars[0].time <= target) {
-        this.timeframeWindow = true;
+      if (w?.bars.length && w.bars[0].time <= target
+          && (!this.isCrypto || w.bars.at(-1).time + tf.sec > target)) {
+        this.timeframeLatestTime = bars.at(-1).time;
+        this.timeframeWindow = !!w.more || w.bars.at(-1).time < this.timeframeLatestTime;
+        this.timeframeTail = this.timeframeWindow ? bars.slice(-2000) : null;
         return w.bars;
       }
       // A missed random-access window should not download every month between now and the target.
@@ -2137,7 +2170,7 @@ export class ChartView {
     }
     for (let k = 0; k < 15 && f.canLoadMore && bars[0].time > target; k++) {
       const first = bars[0].time;
-      const older = (await f.loadOlder(first, { from }).catch(() => [])).filter((b) => b.time < first);
+      const older = (await retryHistory(() => f.loadOlder(first, { from, ...request }), request)).filter((b) => b.time < first);
       if (gen !== this.loadGen || !older.length) break;
       bars = older.concat(bars);
     }
@@ -2477,6 +2510,9 @@ export class ChartView {
     clearInterval(this.replay?.timer);
     VIEWS.delete(this);
     this.loadGen++;
+    this.historyController?.abort();
+    this.previousTimeframe?.feed?.close();
+    this.previousTimeframe = null;
     this.loadingFeed?.close();
     this.loadingFeed = null;
     this.feed?.close();
@@ -2595,13 +2631,22 @@ export class ChartView {
     this.shiftMeasure.cancel();
     this.barInspector?.cancel();
     const gen = ++this.loadGen;
+    this.historyController?.abort();
+    this.historyController = new AbortController();
+    const previous = timeframeView && !this.replay && this.bars.length
+      ? (this.previousTimeframe || { tf: this.renderedTfId, meta: this.meta, feed: this.feed,
+        window: this.timeframeWindow, latestTime: this.timeframeLatestTime, tail: this.timeframeTail })
+      : null;
+    if (!previous) this.previousTimeframe?.feed?.close();
+    this.previousTimeframe = previous;
     this.pendingTimeframeView = timeframeView;
     this.viewResetPending = null;
     clearTimeout(this.flushTimer);
     this.flushTimer = null;
     this.olderQueue = null;
     this.loadingOlder = false;
-    this.q('.hist-loading').hidden = true;
+    this.loadingNewer = false;
+    this.clearHistoryRetry();
     const loading = this.q('.overlay.loading');
     loading.hidden = true;
     const loadingTimer = setTimeout(() => {
@@ -2611,9 +2656,11 @@ export class ChartView {
     const replayClock = this.replay?.clock ?? null;
     this.loadingFeed?.close();
     this.loadingFeed = null;
-    this.feed?.close();
+    if (!previous || this.feed !== previous.feed) this.feed?.close();
     this.feed = null;
     this.timeframeWindow = false;
+    this.timeframeLatestTime = null;
+    this.timeframeTail = null;
     if (settings.view === this) closeSettings();
     this.q('.hist-ask').hidden = true;
     this.q('.hist-hint').hidden = true;
@@ -2629,19 +2676,22 @@ export class ChartView {
     const f = createFeed(this.state.symbol, tf, { replay: this.replay ? { clock: this.replay.clock } : null });
     this.loadingFeed = f;
     try {
-      const res = await f.loadInitial();
+      const request = this.historyRequest(gen);
+      const res = await retryHistory(() => f.loadInitial(request), request);
       if (gen !== this.loadGen) { f.close(); return; }
       if (!res.bars?.length && !this.replay) throw new Error(t('chart.err.noData'));
-      this.meta = { tzOffset: 0, ...res.meta };
+      const meta = { tzOffset: 0, ...res.meta };
       let bars = res.bars || [];
       let windowMore = res.more ?? null;
 
       if (timeframeView && !this.replay) {
-        bars = await this.loadTimeframeBars(f, bars, timeframeView, tf, gen);
+        bars = await this.loadTimeframeBars(f, bars, timeframeView, tf, gen, meta);
         if (gen !== this.loadGen) { f.close(); return; }
       }
-      const timeframeAsk = timeframeView && !timeframeView.latest && f.pendingAsk
-        && bars[0]?.time > timeframeView.end + (this.meta.tzOffset || 0) - 1 ? f.pendingAsk : null;
+      if (timeframeView && !timeframeView.latest && bars[0]?.time > timeframeView.end + (meta.tzOffset || 0) - 1) {
+        throw Object.assign(new Error(t('hist.targetUnavailable')), { ask: f.pendingAsk });
+      }
+      this.meta = meta;
 
       const replayChartTime = this.replay
         ? chartSeconds(this.meta, this.replay.clock, this.tzZone, false)
@@ -2669,6 +2719,8 @@ export class ChartView {
       }
       const replayAsk = this.replay && replayClock != null && f.pendingAsk
         && (!bars.length || this.replayBarEnd(bars[0]) > replayClock) ? f.pendingAsk : null;
+      previous?.feed?.close();
+      this.previousTimeframe = null;
       this.bars = bars;
       this.tickBars.clear();
       if (this.replay) { this.resumeReplayOn(bars); if (this.replay) this.replay.more = !!windowMore; }
@@ -2691,18 +2743,21 @@ export class ChartView {
       this.hooks.onChange?.(this);
       if (!this.replay) {
         f.subscribe({
-          bars: (b) => { if (this.feed === f && !this.timeframeWindow) this.applyBars(b); },
+          bars: (b) => {
+            if (this.feed === f) {
+              if (this.timeframeWindow) this.rememberHistoryTail(b);
+              else this.applyBars(b);
+            } else if (this.previousTimeframe?.feed === f) {
+              const old = this.previousTimeframe;
+              old.updates = this.mergeHistoryTail(old.updates, b);
+            }
+          },
           tick: (t) => { if (this.feed === f && !this.timeframeWindow) this.applyTick(t); },
           status: (s) => { if (this.feed === f) this.setStatus(s); },
           extended: (x) => { if (this.feed === f && !this.timeframeWindow) this.setExtended(x); },
         });
       } else {
         this.setStatus('replay');
-      }
-      if (timeframeAsk) {
-        this.askHistory(timeframeAsk, { resume: () => {
-          if (gen === this.loadGen && !this.replay) this.load(timeframeView);
-        } });
       }
       if (replayAsk) {
         this.askHistory(replayAsk, {
@@ -2716,6 +2771,28 @@ export class ChartView {
     } catch (e) {
       if (gen !== this.loadGen) return;
       f.close();
+      if (previous && this.previousTimeframe === previous) {
+        this.previousTimeframe = null;
+        this.state.tf = previous.tf || this.state.tf;
+        this.meta = previous.meta;
+        this.feed = previous.feed;
+        this.timeframeWindow = previous.window;
+        this.timeframeLatestTime = previous.latestTime;
+        this.timeframeTail = previous.tail;
+        this.drawings.setContext(this.state.symbol, this.tf.sec);
+        if (previous.updates?.length) {
+          if (this.timeframeWindow) this.rememberHistoryTail(previous.updates);
+          else this.applyBars(previous.updates);
+        }
+        this.tradingHud.load();
+        const retry = () => { this.state.tf = tf.id; this.drawings.setContext(this.state.symbol, tf.sec); this.load(timeframeView); };
+        this.setStatus(e.ask ? (this.feedStatus || 'connecting') : 'error');
+        if (e.ask) this.askHistory(e.ask, { tf: tf.id, resume: retry });
+        else this.showError(e.message || String(e), e.code, retry);
+        this.updateTitle();
+        this.hooks.onChange?.(this);
+        return;
+      }
       if (this.replay?.linked) {
         clearInterval(this.replay.timer);
         this.replay.all = [];
@@ -2738,14 +2815,14 @@ export class ChartView {
       this.drawings.setContext(this.state.symbol, tf.sec);
       this.drawings.setBars(this.bars, 10 ** -(this.meta?.precision ?? 2));
       this.setStatus('error');
-      this.showError(e.message || String(e), e.code);
+      this.showError(e.message || String(e), e.code, () => this.load(timeframeView));
       this.tradingHud.clear();
       this.updateTitle();
       this.hooks.onChange?.(this);
     } finally {
       if (this.loadingFeed === f) this.loadingFeed = null;
       clearTimeout(loadingTimer);
-      if (gen === this.loadGen) { loading.hidden = true; this.pendingTimeframeView = null; }
+      if (gen === this.loadGen) { loading.hidden = true; this.pendingTimeframeView = null; this.clearHistoryRetry(); }
     }
   }
 
@@ -2764,14 +2841,16 @@ export class ChartView {
   }
 
   async loadOlderNow({ from = null } = {}) {
-    if (this.destroyed || !this.feed || !this.bars.length) return 0;
+    if (this.destroyed || this.loadingNewer || !this.feed || !this.bars.length) return 0;
     this.loadingOlder = true;
+    this.clearHistoryRetry();
     const f = this.feed, gen = this.loadGen;
     const note = setTimeout(() => { if (gen === this.loadGen) this.q('.hist-loading').hidden = false; }, 400);
     let added = 0;
     try {
       const first = this.bars[0].time;
-      const older = (await f.loadOlder(first, { from })).filter((b) => b.time < first);
+      const request = this.historyRequest(gen);
+      const older = (await retryHistory(() => f.loadOlder(first, { from, ...request }), request)).filter((b) => b.time < first);
       if (gen === this.loadGen && from == null && f.pendingAsk && !this.histDeclined) this.askHistory(f.pendingAsk, { resume: () => this.loadOlder() });
       // The short history Yahoo keeps for a US stock ran out (the bar saying so waits for its oldest bar to be on screen).
       if (gen === this.loadGen && from == null && !older.length && f.alpacaHint) { this.historyEnd = 'alpaca'; this.syncAlpacaHint(); }
@@ -2797,16 +2876,17 @@ export class ChartView {
       added = older.length;
       return added;
     } catch (e) {
+      if (gen === this.loadGen && !this.replay && from == null) this.showHistoryRetry(() => this.loadOlder());
       console.warn('Could not load older bars:', e);
       return 0;
     } finally {
       clearTimeout(note);
       if (gen === this.loadGen) {
-        this.q('.hist-loading').hidden = true;
+        if (!this.historyRetry) this.clearHistoryRetry();
         this.loadingOlder = false;
       }
       // Scrolling: still near the oldest bar (a fast scroll, a wide zoom)? Load the next ones too.
-      if (added && from == null && gen === this.loadGen) setTimeout(() => this.loadOlderAhead(), 0);
+      if (from == null && gen === this.loadGen) setTimeout(() => { if (added) this.loadOlderAhead(); this.loadNewerAhead(); }, 0);
     }
   }
 
@@ -2817,11 +2897,85 @@ export class ChartView {
    * each of their pages costs Twelve Data credits.
    */
   loadOlderAhead(range = null) {
-    if (this.destroyed || this.loadingFeed || this.pendingTimeframeView || this.viewResetPending || this.histAsk || this.loadingOlder || !this.feed?.canLoadMore || !this.bars.length) return;
+    if (this.destroyed || this.loadingFeed || this.pendingTimeframeView || this.viewResetPending || this.histAsk || this.historyRetry || this.loadingOlder || this.loadingNewer || !this.feed?.canLoadMore || !this.bars.length) return;
     const r = range || this.chart.timeScale().getVisibleLogicalRange();
     if (!r) return;
     const ahead = this.feed.server === false ? 40 : Math.max(1000, 3 * (r.to - r.from));
     if (r.from < ahead) this.loadOlder();
+  }
+
+  clearHistoryRetry() {
+    this.historyRetry = null;
+    const el = this.q('.hist-loading');
+    el.hidden = true;
+    el.disabled = true;
+    el.textContent = t('hist.loadingOlder');
+  }
+
+  showHistoryRetry(retry) {
+    this.historyRetry = () => { this.clearHistoryRetry(); retry(); };
+    const el = this.q('.hist-loading');
+    el.disabled = false;
+    el.textContent = t('hist.retryHistory');
+    el.hidden = false;
+  }
+
+  /** Ordinary historical windows continue to the right, using the existing Replay feed method. */
+  loadNewerAhead(range = null) {
+    if (this.replay || !this.timeframeWindow || !this.feed?.loadWindow || this.loadingFeed
+        || this.pendingTimeframeView || this.viewResetPending || this.histAsk || this.histDeclined || this.historyRetry
+        || this.loadingOlder || this.loadingNewer || !this.bars.length) return;
+    const r = range || this.chart.timeScale().getVisibleLogicalRange();
+    if (r && this.bars.length - r.to < Math.max(100, 2 * (r.to - r.from))) this.loadNewer();
+  }
+
+  async loadNewer() {
+    if (this.replay || !this.timeframeWindow || !this.feed?.loadWindow || this.loadingNewer || this.loadingOlder || !this.bars.length) return;
+    const f = this.feed, gen = this.loadGen, last = this.bars.at(-1).time;
+    const request = this.historyRequest(gen);
+    this.loadingNewer = true;
+    this.clearHistoryRetry();
+    const note = setTimeout(() => {
+      if (gen === this.loadGen) { const el = this.q('.hist-loading'); if (el.hidden) { el.textContent = t('hist.loadingNewer'); el.hidden = false; } }
+    }, 400);
+    let added = 0;
+    try {
+      const w = await retryHistory(() => f.loadWindow(last + 1, replayWindowBars(this.tf), request), request);
+      if (gen !== this.loadGen || this.feed !== f || this.replay || this.bars.at(-1).time !== last) return;
+      if (f.pendingAsk) { this.askHistory(f.pendingAsk, { resume: () => this.loadNewer() }); return; }
+      if (!w) throw new Error(t('hist.targetUnavailable'));
+      const newer = w.bars.filter(b => b.time > last);
+      if (this.isCrypto && newer.length && newer[0].time > last + this.tf.sec) throw new Error(t('hist.targetUnavailable'));
+      if (!newer.length && w.more) throw new Error(t('hist.targetUnavailable'));
+      const end = newer.at(-1)?.time ?? last;
+      if (!w.more && end < this.timeframeLatestTime) {
+        // Some archives lag behind the recent chart (e.g. delayed Alpaca bars). Join only on a
+        // real shared candle, never skip an unloaded range to the recent tail.
+        if (!this.timeframeTail?.some(b => b.time === end)) throw new Error(t('hist.targetUnavailable'));
+        newer.push(...this.timeframeTail.filter(b => b.time > end));
+      }
+      const range = this.chart.timeScale().getVisibleLogicalRange();
+      const view = range ? this.timeframeView() : null;
+      this.timeframeWindow = !!w.more;
+      if (!this.timeframeWindow) this.timeframeTail = null;
+      if (newer.length) {
+        this.bars = this.bars.concat(newer);
+        this.renderAll(false, true);
+        if (range) { this.chart.timeScale().setVisibleLogicalRange(range); this.markViewReset(view); }
+        this.tradingHud.onHistoryChanged();
+        added = newer.length;
+      } else this.updateToLatest();
+    } catch (e) {
+      if (gen === this.loadGen && this.feed === f && !this.replay) this.showHistoryRetry(() => this.loadNewer());
+      console.warn('Could not load newer bars:', e);
+    } finally {
+      clearTimeout(note);
+      if (gen === this.loadGen) {
+        this.loadingNewer = false;
+        if (!this.historyRetry) this.clearHistoryRetry();
+        if (added) { this.loadOlderAhead(); this.loadNewerAhead(); }
+      }
+    }
   }
 
   /**
@@ -2856,12 +3010,12 @@ export class ChartView {
    * background (with the downloads indicator) and resume() follows when it's done, if the chart
    * still shows the same thing. No: noThanks(), and scrolling won't ask again for this chart.
    */
-  askHistory(ask, { resume = null, noThanks = null } = {}) {
+  askHistory(ask, { resume = null, noThanks = null, tf = this.tf.id } = {}) {
     const box = this.q('.hist-ask');
     // ask.symbol: one symbol of a formula chart, whose history is what downloads.
     box.querySelector('.ha-text').textContent = t('hist.ask', { size: formatBytes(ask.bytes, locale), symbol: ask.symbol ? displayTicker(ask.symbol) : this.ticker, tf: this.tf.id });
     box.hidden = false;
-    this.histAsk = { ask, resume, noThanks, symbol: ask.symbol || this.state.symbol, chart: this.state.symbol, tf: this.tf.id };
+    this.histAsk = { ask, resume, noThanks, symbol: ask.symbol || this.state.symbol, chart: this.state.symbol, tf, currentTf: this.tf.id };
   }
 
   async answerHistory(yes) {
@@ -2873,13 +3027,13 @@ export class ChartView {
     try {
       const { id } = await startDownload(a.symbol, a.tf, a.ask.from, a.ask.to ?? null);
       const state = await whenDownloaded(id);
-      if (state === 'done' && this.state.symbol === a.chart && this.tf.id === a.tf) a.resume?.();
+      if (state === 'done' && this.state.symbol === a.chart && this.tf.id === a.currentTf) a.resume?.();
     } catch (e) {
       this.hooks.onReplay?.(this, 'notice', e.message);
     }
   }
 
-  showError(msg, code) {
+  showError(msg, code, retry = null) {
     const el = this.q('.overlay.error');
     el.hidden = !msg;
     if (!msg) return;
@@ -2888,9 +3042,11 @@ export class ChartView {
     el.innerHTML = `<div class="error-card"><b>${needsKey ? t('chart.err.needsKey', { ticker }) : t('chart.err.couldNotLoad', { ticker })}</b>
       <span>${esc(msg)}</span>
       <div class="error-actions">
+        ${retry && !needsKey ? `<button class="btn-primary" data-err="retry">${t('common.retry')}</button>` : ''}
         ${needsKey ? `<button class="btn-primary" data-err="key">${t('chart.err.connectKey')}</button>` : ''}
         <button class="${needsKey ? 'btn-ghost' : 'btn-primary'}" data-err="search">${needsKey ? t('chart.err.chartCrypto') : t('chart.err.searchAnother')}</button>
       </div></div>`;
+    el.querySelector('[data-err="retry"]')?.addEventListener('click', retry);
     el.querySelector('[data-err="search"]').addEventListener('click', () => this.hooks.onSearch?.(this));
     el.querySelector('[data-err="key"]')?.addEventListener('click', () => this.hooks.onSettings?.(this));
   }
@@ -2905,6 +3061,7 @@ export class ChartView {
     if (resetView || newBars) this.dataGen = (this.dataGen || 0) + 1; // other bars altogether (symbol, timeframe, a replay's window)
     if (resetView || newBars) this.clearFuture(); // the old bars' future must not sit among the new bars
     this.renderedTfSec = this.tf.sec;
+    this.renderedTfId = this.tf.id;
     this.main.setData(this.bars.map((_, i) => this.mainPoint(i)));
     for (const entry of this.live.values()) {
       // A script's lines hold the old bars until its worker answers. Cleared now, or their times stay on
@@ -2960,6 +3117,7 @@ export class ChartView {
       if (this.viewResetPending !== mark) return;
       this.viewResetPending = null;
       this.loadOlderAhead();
+      this.loadNewerAhead();
     });
   }
 

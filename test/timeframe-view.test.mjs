@@ -116,3 +116,176 @@ endLoad();
 await pendingRange;
 assert.equal(visible, previous);
 console.log('footer range: latest window and stale-request protections passed');
+
+// A failed history request retries the failing operation, not the initial chart load.
+const { retryHistory } = await import('../public/js/history-retry.js');
+const attempts = [];
+let runs = 0;
+const policy = { delays: [0, 0], sleep: async () => {}, onRetry: (n, total) => attempts.push([n, total]) };
+assert.equal(await retryHistory(async () => {
+  if (++runs < 3) throw new TypeError('network failed');
+  return 'loaded';
+}, policy), 'loaded');
+assert.deepEqual(attempts, [[2, 3], [3, 3]]);
+runs = 0;
+await assert.rejects(retryHistory(async () => {
+  runs++;
+  throw Object.assign(new Error('throttled'), { status: 429 });
+}, policy));
+assert.equal(runs, 1, '429 is handled by the provider, never retried by the chart');
+const cancel = new AbortController();
+runs = 0;
+await assert.rejects(retryHistory(async () => {
+  runs++;
+  throw new TypeError('network failed');
+}, { ...policy, signal: cancel.signal, sleep: async () => cancel.abort() }), { name: 'AbortError' });
+assert.equal(runs, 1, 'switching charts during retry cancels the next attempt');
+runs = 0;
+await assert.rejects(retryHistory(() => retryHistory(async () => {
+  runs++; throw new TypeError('network failed');
+}, policy), policy));
+assert.equal(runs, 3, 'a page retried in a feed must not be retried again by the chart');
+
+// Native Binance H1 and M15: a switch years back requests a range around that date,
+// not 15 pages from today's candles. Retry just the failed page.
+const { createFeed, tfById } = await import('../public/js/datafeed.js');
+const realFetch = globalThis.fetch;
+const hour = 3600, target = Date.parse('2024-06-01T12:00:00Z') / 1000;
+const latestTime = Date.parse('2026-12-27T12:00:00Z') / 1000;
+try {
+  for (const id of ['1h', '15m']) {
+    const feed = createFeed('BINANCE:BTCUSDT', tfById(id));
+    const step = feed.tf.sec * 1000;
+    const queries = [];
+    let fail = true;
+    globalThis.fetch = async (url) => {
+      const q = new URL(url).searchParams;
+      assert.ok(q.get('startTime') && q.get('endTime'), 'historical request has both date bounds');
+      const from = +q.get('startTime'), end = +q.get('endTime'), limit = +q.get('limit');
+      queries.push(from);
+      if (fail && queries.length <= 2) throw new TypeError('connection failed'); // fail on both spot hosts
+      fail = false;
+      const rows = [];
+      for (let at = Math.ceil(from / step) * step; at <= end && rows.length < limit; at += step) {
+        rows.push([at, '1', '2', '1', '2', '3']);
+      }
+      return { ok: true, json: async () => rows };
+    };
+    const chart = view([bar(latestTime, feed.shift)], { from: 0, to: 0 }, 86400, feed.shift);
+    chart.historyRequest = () => policy;
+    const oldBars = chart.bars;
+    const w = await chart.loadTimeframeBars(feed, oldBars, { end: target + 1, width: 100, right: 0 }, feed.tf, 1);
+    assert.ok(w[0].utcTime < target && w.at(-1).utcTime > target, id + ': contains the requested date and bars to its right');
+    assert.ok(queries.every(t => Math.abs(t / 1000 - target) < 20 * 86400), 'no traversal from today');
+    assert.equal(chart.timeframeWindow, true);
+    assert.equal(chart.bars, oldBars, 'the previous view is not replaced until data is ready');
+    assert.equal(queries.length, 3, 'one successful logical attempt after failover');
+    assert.equal(await feed.loadWindow(target, 100), null, 'API-only replay continues using its original backward paging');
+  }
+
+  // Multi-page forward requests retry only the second page; the first is not fetched again.
+  const feed = createFeed('BINANCEF:BTCUSDT', tfById('1h'));
+  const calls = new Map();
+  globalThis.fetch = async url => {
+    const q = new URL(url).searchParams, from = +q.get('startTime'), end = +q.get('endTime');
+    calls.set(from, (calls.get(from) || 0) + 1);
+    if (calls.size === 2 && calls.get(from) === 1) throw new TypeError('network failed');
+    const rows = [];
+    for (let at = Math.ceil(from / 3600000) * 3600000; at <= end; at += 3600000) rows.push([at, '1', '2', '1', '2', '3']);
+    return { ok: true, json: async () => rows };
+  };
+  const page = await feed.loadWindow(target + feed.shift, 1200, policy);
+  assert.equal(page.bars.length, 1200);
+  assert.deepEqual([...calls.values()], [1, 2]);
+  assert.ok(page.bars.every((b, i, a) => i === 0 || b.time === a[i - 1].time + hour));
+} finally { globalThis.fetch = realFetch; }
+
+// Ordinary charts top up the right edge, preserving the visible logical range.
+// On failure the existing bars/window remain intact, and the same request can be retried.
+const right = view([bar(target), bar(target + hour)], { from: 0, to: 1.5 }, hour);
+right.state.tf = '1h';
+right.timeframeWindow = true;
+right.timeframeLatestTime = target + 3 * hour;
+right.historyRequest = () => policy;
+const elements = new Map();
+right.q = selector => {
+  if (!elements.has(selector)) elements.set(selector, { hidden: true });
+  return elements.get(selector);
+};
+right.tradingHud = { onHistoryChanged() {} };
+right.renderAll = () => right.chart.timeScale().setVisibleLogicalRange({ from: 8, to: 9 });
+right.updateToLatest = () => {};
+right.markViewReset = () => {};
+right.loadOlderAhead = () => {};
+right.loadNewerAhead = () => {};
+let forwardCalls = 0;
+right.feed = { async loadWindow(from) {
+  assert.equal(from, target + hour + 1);
+  forwardCalls++;
+  if (forwardCalls <= 3) throw new TypeError('timeout');
+  return { bars: [bar(target + 2 * hour), bar(target + 3 * hour)], more: false };
+} };
+const originalBars = right.bars;
+const originalRange = right.chart.timeScale().getVisibleLogicalRange();
+const oldWarn = console.warn;
+try {
+  console.warn = () => {};
+  await right.loadNewer();
+} finally { console.warn = oldWarn; }
+assert.equal(forwardCalls, 3);
+assert.equal(right.bars, originalBars);
+assert.equal(right.timeframeWindow, true);
+assert.equal(typeof right.historyRetry, 'function');
+await right.loadNewer();
+assert.equal(forwardCalls, 4);
+assert.deepEqual(right.bars.map(b => b.time), [target, target + hour, target + 2 * hour, target + 3 * hour]);
+assert.deepEqual(right.chart.timeScale().getVisibleLogicalRange(), originalRange);
+assert.equal(right.timeframeWindow, false);
+right.timeframeWindow = true;
+right.replay = {};
+await right.loadNewer();
+assert.equal(forwardCalls, 4, 'ordinary forward loader never runs in Market Replay');
+console.log('history: bounded retry, cancellation, Binance direct date range, same-page retry, forward append, viewport and Replay isolation passed');
+
+// An exhausted actual timeframe load restores the old chart rather than fitting current data.
+const rollback = view([bar(target)], { from: -5, to: 0 }, 86400);
+rollback.state.tf = '1h';
+rollback.renderedTfId = '1D';
+rollback.hooks = {};
+rollback.drawings = { setContext() {} };
+rollback.tradingHud = { prepare() {}, load() {} };
+rollback.shiftMeasure = { cancel() {} };
+rollback.updateTitle = () => {};
+rollback.historyRequest = () => ({ ...policy, signal: rollback.historyController.signal });
+rollback.q = selector => {
+  if (!elements.has(selector)) elements.set(selector, { hidden: true });
+  return elements.get(selector);
+};
+let retry;
+rollback.showError = (msg, code, next) => { if (msg) retry = next; };
+rollback.renderAll = () => assert.fail('an unsuccessful switch must not render a different series');
+const oldFeed = { close() { assert.fail('a failed switch must not dispose the previous feed'); } };
+rollback.feed = oldFeed;
+const oldChartBars = rollback.bars, oldMeta = rollback.meta;
+try {
+  globalThis.fetch = async () => { throw new TypeError('network failed'); };
+  await rollback.load({ end: target + 86400, width: 10, right: 0 });
+  assert.equal(rollback.bars, oldChartBars);
+  assert.equal(rollback.meta, oldMeta);
+  assert.equal(rollback.feed, oldFeed);
+  assert.equal(rollback.state.tf, '1D');
+  assert.equal(typeof retry, 'function');
+} finally { globalThis.fetch = realFetch; }
+console.log('exhausted timeframe switch retains the previous bars, timeframe, feed and retry action');
+
+// A delayed archive and recently streamed data join at a real shared bar, not across a hole.
+right.replay = null;
+right.bars = [bar(target), bar(target + hour)];
+right.timeframeWindow = true;
+right.rememberHistoryTail([bar(target + 2 * hour), bar(target + 3 * hour), bar(target + 4 * hour)]);
+right.feed = { async loadWindow() { return { bars: [bar(target + 2 * hour)], more: false }; } };
+await right.loadNewer();
+assert.deepEqual(right.bars.map(b => b.time), [target, target + hour, target + 2 * hour, target + 3 * hour, target + 4 * hour]);
+assert.equal(right.timeframeWindow, false);
+assert.equal(right.timeframeTail, null);
+console.log('archive/live seam joins the bounded recent tail on a shared candle');

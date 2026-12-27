@@ -11,6 +11,7 @@
 //  BITSTAMP  Bitstamp spot          "BITSTAMP:BTCUSD" (Bitstamp's own id is btcusd; BTC/USD goes back to August 2011)
 
 import { t } from './i18n.js';
+import { retryHistory } from './history-retry.js';
 import { apiUrl, dataMode, serverHas } from './env.js';
 import { basePlan, aggregateUtc, utcBucket } from './timeframes.js';
 
@@ -30,7 +31,7 @@ async function getFrom(src, hosts, path) {
   let lastErr;
   for (const host of hosts) {
     try {
-      const r = await fetch(host + path);
+      const r = await fetch(host + path, { signal: AbortSignal.timeout(15000) });
       const body = await r.json().catch(() => null);
       if (r.status === 403 || r.status === 451) throw Object.assign(new Error(t('feed.unreachable', { source: NAMES[src] })), { status: r.status });
       // Bitstamp: { errors: [{ message }] }.
@@ -40,8 +41,8 @@ async function getFrom(src, hosts, path) {
       if (body?.code != null && body.code !== '0') throw Object.assign(new Error(body.msg || 'OKX error'), { status: 400 });
       return body;
     } catch (e) {
-      lastErr = e.status ? e : new Error(t('feed.unreachable', { source: NAMES[src] }));
-      if (e.status === 400) break; // another host would say the same
+      lastErr = e.status ? e : Object.assign(new Error(t('feed.unreachable', { source: NAMES[src] })), { code: 'network' });
+      if ([400, 418, 429].includes(e.status)) break; // another host would say the same
     }
   }
   throw lastErr;
@@ -261,12 +262,13 @@ export class ExchangeFeed {
   }
 
   /** `pages` pages of candles ending at endMs (now if null), oldest first, without duplicates. */
-  async fetchBack(endMs, pages) {
+  async fetchBack(endMs, pages, request = null) {
     let all = [], end = endMs;
     for (let p = 0; p < pages; p++) {
       let page;
       try {
-        page = await this.ex.candles(this.src, this.ticker, this.interval, end);
+        const get = () => this.ex.candles(this.src, this.ticker, this.interval, end);
+        page = await (request ? retryHistory(get, request) : get());
       } catch (e) {
         if (!all.length) throw e;
         break; // keep what came; scrolling back tries again
@@ -284,8 +286,8 @@ export class ExchangeFeed {
     return bars.map((b) => ({ ...b, time: b.time + this.shift, utcTime: b.time }));
   }
 
-  async loadInitial() {
-    const [info, raw] = await Promise.all([this.ex.info(this.src, this.ticker), this.fetchBack(null, this.pages)]);
+  async loadInitial(request = null) {
+    const [info, raw] = await Promise.all([this.ex.info(this.src, this.ticker), this.fetchBack(null, this.pages, request)]);
     this.size = info.size;
     const perp = !!EXCHANGE_SOURCES[this.src].suffix;
     return {
@@ -302,9 +304,9 @@ export class ExchangeFeed {
     };
   }
 
-  async loadOlder(firstTime) {
+  async loadOlder(firstTime, request = null) {
     if (!this.canLoadMore) return [];
-    const raw = await this.fetchBack((firstTime - this.shift) * 1000 - 1, this.pages);
+    const raw = await this.fetchBack((firstTime - this.shift) * 1000 - 1, this.pages, request);
     return this.toChart(raw).filter((b) => b.time < firstTime);
   }
 

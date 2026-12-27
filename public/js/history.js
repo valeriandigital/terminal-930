@@ -23,10 +23,10 @@ export const historyReady = async () => (await dataMode()) === 'server' && hasHi
  * Crypto: the chart's base-interval bars (UTC seconds) before `before` (UTC): about `count`, or back
  * to `from`. → { bars, done, ask } (ask: { from, bytes, months } when that would be a big download).
  */
-export async function cryptoOlder(symbol, tf, before, { count = 2000, from = null } = {}) {
+export async function cryptoOlder(symbol, tf, before, { count = 2000, from = null, signal = null } = {}) {
   const q = new URLSearchParams({ symbol, tf, before: String(Math.floor(before)), count: String(count) });
   if (from != null) q.set('from', String(Math.floor(from)));
-  const r = await call(`bars?${q}`);
+  const r = await call(`bars?${q}`, undefined, signal);
   return { ...r, bars: r.bars.map(([time, open, high, low, close, volume]) => ({ time, open, high, low, close, volume })) };
 }
 
@@ -47,9 +47,9 @@ export function yahooOlder(symbol, tf, before, {
 }
 
 /** Crypto: base-interval bars (UTC) from `from` (UTC) on, oldest first: a replay's window. → { bars, more, ask } */
-export async function cryptoWindow(symbol, tf, from, count = 5000) {
+export async function cryptoWindow(symbol, tf, from, count = 5000, signal = null) {
   const q = new URLSearchParams({ symbol, tf, from: String(Math.floor(from)), count: String(count), forward: '1' });
-  const r = await call(`bars?${q}`);
+  const r = await call(`bars?${q}`, undefined, signal);
   return { ...r, bars: r.bars.map(([time, open, high, low, close, volume]) => ({ time, open, high, low, close, volume })) };
 }
 

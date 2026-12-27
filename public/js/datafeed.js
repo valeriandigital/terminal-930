@@ -16,6 +16,7 @@ import { YahooDirectStream } from './yahoo-direct.js';
 import { tdBars, tdSearch, tdQuotes } from './twelvedata.js';
 import { store } from './util.js';
 import { t } from './i18n.js';
+import { retryHistory } from './history-retry.js';
 import { tfById, basePlan, aggregateUtc, groupBars, utcBucket, sessionStart, overnightStart, multiBase, multiKey, groupMulti, skipsWeekends, replayWindowBars } from './timeframes.js';
 import { EXCHANGE_SOURCES, isExchangeSource, ExchangeFeed, exchangeMarket, exchangeList, streamExchangeQuotes } from './crypto-exchanges.js';
 import { CryptocapFeed, streamCryptocapQuotes } from './cryptocap.js';
@@ -104,7 +105,7 @@ const restIndex = { BINANCE: 0, BINANCEF: 0 };
 // minutes to days. After either, no more requests to that market until it says (or a while).
 const backoffUntil = { BINANCE: 0, BINANCEF: 0 };
 
-async function binanceGet(src, path) {
+async function binanceGet(src, path, signal) {
   if (Date.now() < backoffUntil[src]) {
     throw Object.assign(new Error(t('feed.backoff', { source: SOURCES[src].name })), { status: 429 });
   }
@@ -113,12 +114,15 @@ async function binanceGet(src, path) {
   for (let k = 0; k < hosts.length; k++) {
     const idx = (restIndex[src] + k) % hosts.length;
     try {
-      const body = await getJson(hosts[idx] + path);
+      const timeout = AbortSignal.timeout(15000);
+      const body = await getJson(hosts[idx] + path, { signal: signal ? AbortSignal.any([signal, timeout]) : timeout });
+      if (path.startsWith(BINANCE[src].klines) && !Array.isArray(body)) throw new Error('Invalid klines response');
       restIndex[src] = idx;
       return body;
     } catch (e) {
-      lastErr = e.status ? e : new Error(t('feed.unreachable', { source: SOURCES[src].name }));
-      if (e.status === 400) break; // invalid symbol etc. — another host will say the same
+      if (signal?.aborted) throw signal.reason;
+      lastErr = e.status ? e : Object.assign(new Error(t('feed.unreachable', { source: SOURCES[src].name })), { code: 'network' });
+      if ([400, 418, 429].includes(e.status)) break; // invalid symbol or exchange-wide throttling
     }
   }
   if (lastErr.status === 429 || lastErr.status === 418) {
@@ -178,7 +182,7 @@ class BinanceFeed {
    * The newest page comes first on its own: the exchange's "now", not this computer's clock
    * (which may be off), sets where the older pages end.
    */
-  async fetchRaw(endMs) {
+  async fetchRaw(endMs, request = null) {
     const limit = this.cfg.limit;
     const span = limit * this.baseMs;
     const pages = []; // newest first
@@ -187,8 +191,11 @@ class BinanceFeed {
       const n = end == null ? 1 : Math.min(2, this.pages - k);
       let batch;
       try {
-        batch = await Promise.all(Array.from({ length: n }, (_, j) => binanceGet(this.src,
-          `${this.cfg.klines}?symbol=${this.ticker}&interval=${this.interval}&limit=${limit}${end == null ? '' : `&endTime=${end - j * span}`}`)));
+        batch = await Promise.all(Array.from({ length: n }, (_, j) => {
+          const get = () => binanceGet(this.src,
+            `${this.cfg.klines}?symbol=${this.ticker}&interval=${this.interval}&limit=${limit}${end == null ? '' : `&endTime=${end - j * span}`}`, request?.signal);
+          return request ? retryHistory(get, request) : get();
+        }));
       } catch (e) {
         if (!pages.length) throw e;
         break; // keep what came; scrolling back continues from there (after any back-off)
@@ -225,15 +232,15 @@ class BinanceFeed {
     return { ...groupBars(parts, () => this.liveStart)[0], utcTime: this.liveStart, time: this.liveStart + this.shift };
   }
 
-  async symbolInfo() {
-    if (this.src === 'BINANCE') return (await binanceGet('BINANCE', `/api/v3/exchangeInfo?symbol=${this.ticker}`)).symbols?.[0];
+  async symbolInfo(signal) {
+    if (this.src === 'BINANCE') return (await binanceGet('BINANCE', `/api/v3/exchangeInfo?symbol=${this.ticker}`, signal)).symbols?.[0];
     return (await futuresExchangeInfo()).symbols?.find((s) => s.symbol === this.ticker);
   }
 
-  async loadInitial() {
+  async loadInitial(request = null) {
     const [s, raw] = await Promise.all([
-      this.symbolInfo().catch(() => null),
-      this.fetchRaw(null),
+      this.symbolInfo(request?.signal).catch(() => null),
+      this.fetchRaw(null, request),
     ]);
     const tick = s?.filters?.find((f) => f.filterType === 'PRICE_FILTER')?.tickSize || '0.01';
     this.remember(raw);
@@ -262,7 +269,7 @@ class BinanceFeed {
    * fails on. A download that would be big isn't started: pendingAsk says how big (the chart asks the
    * user); for the last 31 days it isn't asked, the API just pages them.
    */
-  async loadOlder(firstTime, { from = null } = {}) {
+  async loadOlder(firstTime, { from = null, ...request } = {}) {
     if (!this.canLoadMore) return [];
     this.pendingAsk = null;
     const firstUtc = firstTime - this.shift;
@@ -272,8 +279,9 @@ class BinanceFeed {
     if (this.history && this.plan.base.sec < 3600 && (from != null || firstUtc <= monthStart)) {
       try {
         const r = await cryptoOlder(`${this.src}:${this.ticker}`, this.tf.id, firstUtc, {
-          count: Math.min(20000, 1500 * (this.plan.factor || 1)), from: from != null ? from - this.shift : null,
+          count: Math.min(20000, 1500 * (this.plan.factor || 1)), from: from != null ? from - this.shift : null, signal: request.signal,
         });
+        if (r.error) throw Object.assign(new Error(r.error), { code: r.errorCode || 'network' });
         const bars = r.bars.filter((b) => b.time < firstUtc);
         if (bars.length || (!recent && (r.ask || r.done))) {
           this.pendingAsk = r.ask;
@@ -281,26 +289,60 @@ class BinanceFeed {
           return this.olderChart(bars, firstTime);
         }
       } catch (e) {
+        if (request.signal?.aborted) throw e;
         console.warn('Downloaded history failed, using the API:', e.message);
       }
     }
     // The first bar starts a full bar, so the klines before it make whole bars.
-    const raw = await this.fetchRaw(firstUtc * 1000 - 1);
+    const raw = await this.fetchRaw(firstUtc * 1000 - 1, request.signal ? request : null);
     return this.toChart(raw).filter((b) => b.time < firstTime);
   }
 
-  /**
-   * A replay far back: chart bars from `from` (chart time) on, about `count`, from downloaded history.
-   * → { bars, more }, or null when this chart has none (an hour or longer: the API pages those quickly).
-   */
-  async loadWindow(from, count = 5000) {
-    if (!this.history || this.plan.base.sec >= 3600) return null;
+  /** A historical window, shared by ordinary charts and Replay. Archive for small intervals,
+   *  direct date-range REST requests for hourly intraday bars (and serverless charts). */
+  async loadWindow(from, count = 5000, request = null) {
+    const ordinary = !!request;
+    if (this.tf.daily || (!request && (!this.history || this.plan.base.sec >= 3600))) return null;
+    request ||= {};
     this.pendingAsk = null;
-    const r = await cryptoWindow(`${this.src}:${this.ticker}`, this.tf.id, from - this.shift, Math.min(50000, count * (this.plan.factor || 1)));
-    this.pendingAsk = r.ask;
-    const out = this.toChart(r.bars);
-    if (this.plan.agg && r.more && out.length > 1) out.pop(); // the last group may be cut: it comes whole with the next window
-    return { bars: out, more: r.more };
+    const start = from - this.shift;
+    const baseCount = Math.min(50000, count * (this.plan.factor || 1));
+    let raw, more;
+    if (this.history && this.plan.base.sec < 3600) {
+      try {
+        const r = await cryptoWindow(`${this.src}:${this.ticker}`, this.tf.id, start, baseCount, request.signal);
+        this.pendingAsk = r.ask;
+        if (ordinary && r.error) throw Object.assign(new Error(r.error), { code: r.errorCode || 'network' });
+        raw = r.bars;
+        more = r.more;
+      } catch (e) {
+        // Match loadOlder's existing archive → REST fallback, but do not bypass rate limits.
+        if (!ordinary || request.signal?.aborted || [418, 429].includes(e.status) || /HTTP (418|429)\b/.test(e.message)) throw e;
+        console.warn('Downloaded history failed, using the API:', e.message);
+      }
+    }
+    if (!raw) {
+      raw = [];
+      let cursor = Math.floor(start * 1000);
+      // A forward page has an explicit, bounded end: futures may otherwise return the newest
+      // klines in a long range instead of the ones immediately after startTime.
+      const now = Date.now();
+      while (raw.length < baseCount && cursor <= now) {
+        const limit = Math.min(this.cfg.limit, baseCount - raw.length);
+        const end = Math.min(now, cursor + limit * this.baseMs - 1);
+        const rows = await retryHistory(() => binanceGet(this.src,
+          `${this.cfg.klines}?symbol=${this.ticker}&interval=${this.interval}&startTime=${cursor}&endTime=${end}&limit=${limit}`, request.signal), request);
+        if (!Array.isArray(rows)) throw Object.assign(new Error('Invalid Binance history response'), { code: 'network' });
+        raw.push(...rows.map((k) => this.rawBar(k)));
+        // A short page may cover a period before listing, not the end of the market's history.
+        cursor = end + 1;
+        if (!rows.length && end < now) break;
+      }
+      more = cursor <= now;
+    }
+    const out = this.toChart(raw);
+    if (this.plan.agg && more && out.length > 1) out.pop(); // a possibly incomplete group comes with the next window
+    return { bars: out, more };
   }
 
   /** Older base bars → chart bars; a grouped bar the batch only partly covers is left for the next one. */
@@ -402,17 +444,18 @@ class CoinbaseFeed {
     this.bucketOf = cryptoBucketOf(this);
   }
 
-  async page(endSec) {
+  async page(endSec, signal) {
     const start = endSec - this.gran * 300;
     const iso = (s) => new Date(s * 1000).toISOString();
-    const rows = await getJson(`${COINBASE_REST}/products/${this.ticker}/candles?granularity=${this.gran}&start=${iso(start)}&end=${iso(endSec)}`);
+    const timeout = AbortSignal.timeout(15000);
+    const rows = await getJson(`${COINBASE_REST}/products/${this.ticker}/candles?granularity=${this.gran}&start=${iso(start)}&end=${iso(endSec)}`, { signal: signal ? AbortSignal.any([signal, timeout]) : timeout });
     return rows.map((r) => ({ time: r[0], low: r[1], high: r[2], open: r[3], close: r[4], volume: r[5] })).sort((a, b) => a.time - b.time);
   }
 
-  async fetchBack(endSec, pages) {
+  async fetchBack(endSec, pages, request = null) {
     let all = [], end = endSec;
     for (let p = 0; p < pages; p++) {
-      const rows = await this.page(end);
+      const rows = await (request ? retryHistory(() => this.page(end, request.signal), request) : this.page(end));
       if (!rows.length) { this.canLoadMore = false; break; }
       all = rows.concat(all);
       end = rows[0].time - 1;
@@ -427,10 +470,10 @@ class CoinbaseFeed {
     return bars.map((b) => ({ ...b, utcTime: b.time, time: b.time + this.shift }));
   }
 
-  async loadInitial() {
+  async loadInitial(request = null) {
     const [product, raw] = await Promise.all([
       getJson(`${COINBASE_REST}/products/${this.ticker}`),
-      this.fetchBack(Math.floor(Date.now() / 1000), this.pages),
+      this.fetchBack(Math.floor(Date.now() / 1000), this.pages, request),
     ]);
     return {
       meta: {
@@ -446,9 +489,9 @@ class CoinbaseFeed {
     };
   }
 
-  async loadOlder(firstTime) {
+  async loadOlder(firstTime, request = null) {
     if (!this.canLoadMore) return [];
-    const raw = await this.fetchBack(firstTime - this.shift - 1, this.pages);
+    const raw = await this.fetchBack(firstTime - this.shift - 1, this.pages, request);
     return this.toChart(raw).filter((b) => b.time < firstTime);
   }
 
@@ -829,6 +872,7 @@ class YahooFeed {
     });
     this.pendingAsk = r.ask;
     this.alpacaHint = r.hint === 'alpaca'; // only Yahoo's short history: a free Alpaca key would give years more
+    if (r.error && r.errorCode !== 'alpaca-auth') throw Object.assign(new Error(r.error), { code: r.errorCode || 'network' });
     return { bars: r.bars, more: r.more };
   }
 
@@ -841,6 +885,7 @@ class YahooFeed {
       });
       this.pendingAsk = r.ask;
       this.alpacaHint = r.hint === 'alpaca'; // only Yahoo's short history: a free Alpaca key would give years more
+      if (r.error && r.errorCode !== 'alpaca-auth') throw Object.assign(new Error(r.error), { code: r.errorCode || 'network' });
       if (!r.bars.length && !r.ask && (!r.error || r.errorCode === 'alpaca-auth')) this.canLoadMore = false; // a failed month: try again later
       return r.bars.filter((b) => b.time < firstTime);
     }

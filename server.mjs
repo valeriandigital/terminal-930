@@ -849,8 +849,19 @@ async function handleHistory(url, req, res) {
     if (route === 'bars') { // crypto: the chart's base-interval bars in UTC; the page groups them
       const key = cryptoKey(p.get('symbol'), p.get('tf'));
       if (!key) return sendPrivate(res, 400, { error: 'No downloaded history for this chart' });
-      const r = forward ? await history.window(key, { from, count }) : await history.older(key, { before, count, from });
-      return sendPrivate(res, 200, { bars: r.bars.map((b) => [b.time, b.open, b.high, b.low, b.close, b.volume]), done: r.done ?? false, more: r.more ?? false, ask: r.ask, ...(r.error && { error: r.error, errorCode: r.errorCode }) });
+      const controller = new AbortController();
+      const onClose = () => {
+        if (!res.writableEnded) controller.abort(new Error('Chart history request closed'));
+      };
+      res.once('close', onClose);
+      try {
+        const signal = controller.signal;
+        const r = forward ? await history.window(key, { from, count, signal }) : await history.older(key, { before, count, from, signal });
+        if (signal.aborted || res.destroyed) return;
+        return sendPrivate(res, 200, { bars: r.bars.map((b) => [b.time, b.open, b.high, b.low, b.close, b.volume]), done: r.done ?? false, more: r.more ?? false, ask: r.ask, ...(r.error && { error: r.error, errorCode: r.errorCode }) });
+      } finally {
+        res.off('close', onClose);
+      }
     }
     if (route === 'older') { // Yahoo charts: ready to show
       const [src, ticker] = String(p.get('symbol') || '').split(':');

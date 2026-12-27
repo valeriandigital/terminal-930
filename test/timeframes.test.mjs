@@ -308,13 +308,13 @@ await (async () => {
     raw = await createFeed('BINANCEF:BTCUSDT', tfById('7m')).fetchRaw(null);
     assert.equal(raw.length, 3000);
     await new Promise((r) => setTimeout(r, 20)); // the failed pair's other request finishes
-    // 429 (spot: from both hosts): no more requests to that market until Retry-After has passed.
+    // 429 (spot): do not try a second host or send more requests until Retry-After has passed.
     urls = [];
     answer = () => ({ status: 429, retryAfter: '30' });
     feed = createFeed('BINANCE:BTCUSDT', tfById('7m'));
     await assert.rejects(feed.fetchRaw(null), (e) => e.status === 429);
     const asked = urls.length;
-    assert.ok(asked >= 2 && asked <= 4, String(asked));
+    assert.equal(asked, 1, 'a throttled market must not try the other host');
     await assert.rejects(feed.fetchRaw(null), (e) => e.status === 429);
     assert.equal(urls.length, asked, 'nothing sent while backing off');
     console.log(`  ok   ${name}`);
