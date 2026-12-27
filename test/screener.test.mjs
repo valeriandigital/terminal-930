@@ -1,10 +1,15 @@
 // Tests for the stock screener: metrics, signals, insights (lib/screener.mjs) and the
 // ideas/filters/sorting in the panel (public/js/screener.js).
 import assert from 'node:assert/strict';
-import { rsi, technicals, signals, buildRow, insights } from '../lib/screener.mjs';
-import { adr, adrFromRatios } from '../lib/adr.mjs';
-import { applyScreen, IDEAS, fmtCap } from '../public/js/screener.js';
+import { rsi, technicals, signals, buildRow, insights, dailyActivity, dollarVolume, liveMomentum } from '../lib/screener.mjs';
+import { adr, adrFromRatios, AdrStore } from '../lib/adr.mjs';
+import { applyScreen, IDEAS, fmtCap, PRESETS, availablePresets, Screener } from '../public/js/screener.js';
 import { historicalScreenerRow, buildReplayScreener } from '../lib/screener-replay.mjs';
+
+import { ema } from '../public/js/indicators.js';
+import { mkdtemp, readFile, writeFile, rm } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import path from 'node:path';
 
 let failed = 0;
 const test = (name, fn) => {
@@ -294,6 +299,154 @@ test('replay daily cutoff ignores cached future sessions', () => {
   const r = historicalScreenerRow(base, bars, NOW, { before: Date.parse('2024-01-04T00:00:00Z') / 1000 });
   assert.equal(r.p, 12);
 });
+
+test('momentum uses 21/63/126 trading sessions and chart EMA formula', () => {
+  const close = Array.from({ length: 270 }, (_, i) => 50 + i * 0.1 + Math.sin(i));
+  const result = technicals(close);
+  for (const [k, n] of [['r1m', 21], ['r3m', 63], ['r6m', 126]]) {
+    assert.equal(result[k], Math.round((close.at(-1) - close.at(-n-1)) / close.at(-n-1)*10000)/100);
+  }
+  for (const n of [9, 21, 50]) assert.equal(result['ema' + n], ema(close, n).at(-1));
+  assert.equal(technicals(close.slice(0,126)).r6m, null);
+  assert.equal(technicals(close.slice(0,49)).ema50, null);
+});
+
+test('live momentum replaces the current day or appends a verified next session only', () => {
+  const closes = Array.from({ length: 140 }, (_, i) => 100 + i);
+  const cached = { closes, date: '2025-01-02' };
+  const replaced = liveMomentum(cached, cached.date, 250, 238);
+  const appended = liveMomentum(cached, '2025-01-03', 250, 239);
+  assert.equal(replaced.ema21, technicals([...closes.slice(0,-1), 250]).ema21);
+  assert.equal(appended.r6m, technicals([...closes,250]).r6m);
+  assert.equal(liveMomentum(cached,'2025-01-03',250,123).r1m,null);
+  assert.equal(liveMomentum(cached,'2025-01-01',250,239).ema21,null);
+  assert.equal(closes.at(-1),239);
+});
+
+test('dollar volume, 5-session sum/volatility and 20-session average have distinct units', () => {
+  const days = Array.from({ length: 20 }, (_, i) => ({ dv: dollarVolume(i+1, 1e6), ratio: 1.04 }));
+  const r = dailyActivity(days);
+  assert.equal(r.dv5, 90e6);
+  assert.equal(r.dv20, 10.5e6);
+  assert.ok(Math.abs(r.volatility5 - 4) < 1e-10);
+  assert.equal(dailyActivity(days.slice(-4)).dv5, null);
+  assert.equal(dailyActivity([...days.slice(0,-1), { dv: null, ratio: 1.04 }]).dv20, null);
+  assert.equal(dollarVolume(0, 100), null);
+  assert.equal(dollarVolume(100, null), null);
+});
+
+test('premarket is not postmarket and from-open is distinct from day change', () => {
+  const pre = buildRow(base, quote({marketState:'PRE', preMarketChangePercent:4, postMarketChangePercent:8}));
+  assert.equal(pre.pre,4);
+  assert.equal(pre.fromOpen,1.85);
+  assert.equal(pre.dv,330e6);
+  assert.equal(buildRow(base,quote({marketState:'POST',preMarketChangePercent:4,postMarketChangePercent:8})).pre,null);
+});
+
+test('Luk presets have their own filters: no ADR20 in Leader, exact EMA rule and both open directions in Potent', () => {
+  const leader = PRESETS.find(p=>p.id==='luk-leader'), potent = PRESETS.find(p=>p.id==='luk-potent');
+  const valid = { s:'valid', p:100, c:3, adr:1, av10:5e5, m:1e8, dv:50e6, dv5:300e6, ema21:100, ema50:95, volatility5:4, fromOpen:-1, r1m:5, sig:[] };
+  const invalid = {...valid,s:'invalid',ema21:101, av10:null,av:9e6};
+  const pool = [invalid,valid,{...valid,s:'no-turnover',dv:null,dv5:null}];
+  assert.deepEqual(applyScreen(pool,leader.filters,leader.sort).map(r=>r.s), ['valid']);
+  assert.deepEqual(applyScreen(pool,potent.filters,potent.sort).map(r=>r.s), ['valid']);
+  assert.equal(applyScreen([{...valid,m:null}],{...leader.filters,fx:null},leader.sort).length,1);
+  assert.equal(applyScreen([{...valid,fromOpen:0.5}],potent.filters,potent.sort).length,0);
+  assert.ok(!availablePresets(true).some(p=>p.id==='luk-premarket'));
+});
+
+test('Qullamaggie ranks independently before filters, excludes missing/negative returns, includes ties', () => {
+  const pool = Array.from({length:100},(_,i)=>({s:String(i),r1m:100-i,r3m:i,r6m:100-i,p:10,adr:5,av10:5e5,m:3e8,sig:[]}));
+  pool.push({...pool[0],s:'tie',r1m:99,r3m:null,r6m:null});
+  pool[0].adr=1;
+  const one=PRESETS.find(p=>p.id==='qull-0'), three=PRESETS.find(p=>p.id==='qull-1');
+  assert.deepEqual(applyScreen(pool.slice(0,100),one.filters,one.sort).map(r=>r.s),['1']);
+  assert.deepEqual(applyScreen(pool,three.filters,three.sort).map(r=>r.s),['99','98']);
+  assert.deepEqual(applyScreen(pool,one.filters,one.sort).map(r=>r.s),['1','tie']);
+  assert.equal(applyScreen(pool.map(r=>({...r,r1m:-1})),one.filters,one.sort).length,0);
+});
+
+test('Replay new metrics ignore future daily bars and use only visible intraday state', () => {
+  const bars = Array.from({length:140},(_,i)=>({ time: i+1, open:100, high:104, low:100,close:102,volume:1e6 }));
+  const intraday={open:102,high:106,low:102,close:105,volume:2e6};
+  const r=historicalScreenerRow(base,bars,NOW,{before:140,intraday});
+  const future={time:140,open:10000,high:20000,low:1,close:19000,volume:1e10};
+  const r2=historicalScreenerRow(base,[...bars.slice(0,-1),future],NOW,{before:140,intraday});
+  assert.deepEqual(r,r2);
+  assert.equal(r.dv,210e6);
+  assert.equal(r.dv5,618e6);
+  assert.equal(r.dv20,107.4e6);
+  assert.equal(r.pre,null);
+  assert.equal(r.adr,4);
+  assert.equal(r.ema50,ema([...bars.slice(0,-1).map(b=>b.close),105],50).at(-1));
+});
+
+test('mode switching preserves independent filters and rank sort without requesting data', () => {
+  const original=globalThis.localStorage;
+  const memory=new Map();
+  globalThis.localStorage={getItem:k=>memory.get(k)??null,setItem:(k,v)=>memory.set(k,v)};
+  try {
+    const sc=Object.assign(Object.create(Screener.prototype),{
+      el:{hidden:true}, renderSub(){}, state:{...PRESETS[0].filters},sort:PRESETS[0].sort,
+      replayPoint:null,replayRestore:null,replayResolution:'5m'
+    });
+    const replay={mode:'eod',date:'2022-06-21'};
+    sc.setReplayPoint(replay);
+    Object.assign(sc.state,PRESETS.at(-1).filters);
+    sc.sort=PRESETS.at(-1).sort;sc.save();
+    sc.setReplayPoint(null);
+    assert.deepEqual(sc.state,PRESETS[0].filters);
+    assert.deepEqual(sc.sort,PRESETS[0].sort);
+    sc.setReplayPoint(replay);
+    assert.equal(sc.state.rank,'r6m');
+    assert.deepEqual(sc.sort,['r6m',-1]);
+  } finally { if(original===undefined) delete globalThis.localStorage; else globalThis.localStorage=original; }
+});
+
+test('Replay panel shows cap N/A, preset selection and rank coverage, not live premkt controls', () => {
+  const p=PRESETS.find(p=>p.id==='qull-0');
+  const wrap={scrollTop:0,focus(){}};
+  const body={innerHTML:'',querySelector:()=>wrap};
+  const sc=Object.assign(Object.create(Screener.prototype),{
+    body,el:{hidden:false},state:{...p.filters},sort:p.sort,limit:300,
+    data:{replay:true,market:'us',snapshotDate:'2022-06-21',fx:null,capCur:'USD',
+      rows:[{s:'TEST',n:'Test',p:10,r1m:50,r3m:20,r6m:100,adr:5,av10:5e5,m:null,sig:[]}],
+      insights:{up:1,down:0,above50:100,above200:100,newHighs:0,newLows:0,unusualVolume:0,sectors:[]}},
+    getActiveSymbol:()=>null,
+  });
+  const doc=globalThis.document;globalThis.document={activeElement:null};
+  try {
+    sc.render();
+    assert.match(body.innerHTML,/Market cap: N\/A/);
+    assert.doesNotMatch(body.innerHTML,/data-f="cap"|luk-premarket|Premkt %/);
+    assert.match(body.innerHTML,/data-f="market"[^>]+ disabled/);
+    assert.match(body.innerHTML,/value="qull-0" selected/);
+    assert.match(body.innerHTML,/Rank coverage: 1\/1/);
+    assert.equal(sc.shown.length,1);
+  } finally { if(doc===undefined) delete globalThis.document; else globalThis.document=doc; }
+});
+
+{
+  const dir=await mkdtemp(path.join(tmpdir(),'930-adr-'));
+  try {
+    const file=path.join(dir,'adr20.json');
+    const old=Array.from({length:20},(_,i)=>[`2026-01-${String(i+1).padStart(2,'0')}`,1.05]);
+    await writeFile(file,JSON.stringify({TEST:[Date.now(),old]}));
+    const store=new AdrStore({dir,load:async()=>old.map(([date,ratio])=>({date,ratio,dv:1e6}))});
+    await store.read();
+    assert.equal(adrFromRatios(store.peek('TEST')),5);
+    assert.equal(store.needsRefresh('TEST'),true);
+    await store.get('TEST'); await store.write();
+    const raw=JSON.parse(await readFile(file,'utf8'));
+    assert.equal(raw.TEST[1][0][2],1e6);
+    const reopened=new AdrStore({dir,load:async()=>[]});
+    await reopened.read();
+    assert.equal(reopened.isFresh('TEST'),true);
+    assert.equal(dailyActivity(reopened.peek('TEST')).dv20,1e6);
+    console.log('  ok   ADR cache migration preserves old ratios and persists new turnover');
+  } catch(e) {failed++; console.error(e);}
+  finally {await rm(dir,{recursive:true,force:true});}
+}
 
 console.log(failed ? `\n${failed} failed` : '\nall passed');
 process.exitCode = failed ? 1 : 0;

@@ -67,6 +67,7 @@ const TERMINAL_930_ENGLISH_KEYS = new Set([
 ]);
 export const terminal930EnglishKey = (key) => (
   TERMINAL_930_ENGLISH_KEYS.has(key)
+  || key.startsWith('sc.momentum.')
   || key.startsWith('custom.trading.')
   || key.startsWith('trade.quick.')
   || key.startsWith('trade.toast.')

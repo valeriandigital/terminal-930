@@ -33,17 +33,34 @@ export const IDEAS = [
   { id: 'gaps', label: t('sc.idea.gaps'), hint: t('sc.idea.gapsHint'), filter: (r) => has(r, 'gap-up', 'gap-down'), sort: ['gapAbs', -1] },
   { id: 'crosses', label: t('sc.idea.crosses'), hint: t('sc.idea.crossesHint'), filter: (r) => has(r, 'golden-cross', 'death-cross'), sort: ['d50', -1] },
   { id: 'earnings', label: t('sc.idea.earnings'), hint: t('sc.idea.earningsHint'), filter: (r) => has(r, 'earnings'), sort: ['er', 1] },
+  { id: 'premarket', label: t('sc.momentum.premarket'), hint: t('sc.momentum.premarketHint'), filter: (r) => Number.isFinite(r.pre), sort: ['pre', -1] },
   { id: 'all', label: t('sc.idea.all'), hint: t('sc.idea.allHint'), filter: () => true, sort: ['m', -1] },
 ];
 
-const CAPS = [[0, t('sc.anySize')], [3e8, '≥ $300M'], [2e9, '≥ $2B'], [1e10, '≥ $10B'], [2e11, '≥ $200B']];
+const CAPS = [[0, t('sc.anySize')], [1e8, '≥ $100M'], [3e8, '≥ $300M'], [2e9, '≥ $2B'], [1e10, '≥ $10B'], [2e11, '≥ $200B']];
 const VOLS = [[0, t('sc.anyVolume')], [1e5, t('sc.volPerDay', { v: '100K' })], [5e5, t('sc.volPerDay', { v: '500K' })],
   [1e6, t('sc.volPerDay', { v: '1M' })], [5e6, t('sc.volPerDay', { v: '5M' })]];
+
+// Opt-in strategy fields; the original ideas keep their existing meanings.
+const MOMENTUM_DEFAULTS = { turnoverMin: 0, turnoverPeriod: 'dv', emaRule: '', volatilityMin: 0, openMoveMin: 0, rank: '', strictVolume: false };
+const PRESET_BASE = { ...MOMENTUM_DEFAULTS, idea: 'all', market: 'us', cap: 1e8, vol: 0, strictVolume: true, adrMin: 0, priceMin: 0, sector: '' };
+const preset = (id, label, filters, sort) => ({ id, label, filters: { ...PRESET_BASE, ...filters }, sort });
+export const PRESETS = [
+  preset('luk-leader', 'Luk · Leader', { vol: 5e5, turnoverPeriod: 'dv5', turnoverMin: 300 }, ['r1m', -1]),
+  preset('luk-potent', 'Luk · Potent', { turnoverMin: 50, emaRule: '21-50', volatilityMin: 3.5, openMoveMin: 0.5 }, ['c', -1]),
+  preset('luk-premarket', 'Luk · Premarket', { idea: 'premarket', vol: 5e5, turnoverMin: 50, volatilityMin: 3.5 }, ['pre', -1]),
+  ...['r1m', 'r3m', 'r6m'].map((rank, i) => preset(`qull-${i}`, `Qullamaggie · ${[1, 3, 6][i]}M`,
+    { cap: 3e8, vol: 5e5, adrMin: 5, priceMin: 5, rank }, [rank, -1])),
+];
+export function availablePresets(replay) {
+  return PRESETS.filter((p) => !replay || p.filters.idea !== 'premarket');
+}
 
 const COLUMNS = [
   ['s', t('common.symbol')], ['p', t('common.price')], ['c', t('common.changePct')], ['adr', 'ADR'], ['rv', t('sc.col.relVol')], ['v', t('common.volume')],
   ['m', t('sc.col.mktCap')], ['d50', t('sc.col.vs50')], ['d200', t('sc.col.vs200')], ['h52', t('sc.col.from52h')], ['rsi', 'RSI'],
-  ['r1m', t('sc.col.r1m')], ['sig', t('sc.col.signals')],
+  ['r1m', t('sc.col.r1m')], ['r3m', '3M'], ['r6m', '6M'],
+  ['dv', 'DV 1D'], ['dv5', 'DV 5D'], ['dv20', 'Avg DV 20D'], ['volatility5', 'Vol 5D'], ['fromOpen', 'From open'], ['pre', 'Premkt %'], ['sig', t('sc.col.signals')],
 ];
 
 // Signal ids (from lib/screener.mjs) → [label in the UI language, tone].
@@ -80,13 +97,27 @@ function tag(r, id) {
  * Rows that pass an idea and the filters, sorted. Exported for tests. fx: dollars per unit of the
  * market caps' currency (the size filter is in dollars); null when unknown, which skips that filter.
  */
-export function applyScreen(rows, { idea = 'gainers', cap = 0, vol = 0, adrMin = 0, sector = '', priceMin = 0, fx = 1 } = {}, sort = null) {
+export function applyScreen(rows, { idea = 'gainers', cap = 0, vol = 0, adrMin = 0, sector = '', priceMin = 0, fx = 1,
+  turnoverMin = 0, turnoverPeriod = 'dv', emaRule = '', volatilityMin = 0, openMoveMin = 0, rank = '', strictVolume = false } = {}, sort = null) {
   const def = IDEAS.find((x) => x.id === idea) || IDEAS[0];
   const [key, dir] = sort || def.sort;
   const val = (r) => (key === 'gapAbs' ? Math.abs(r.gap ?? 0) : key === 'sig' ? r.sig.length : r[key]);
+  // Rank over the available market universe before applying the liquidity/ADR filters.
+  // Missing history is not ranked, and a negative return is never a momentum leader.
+  const ranked = ['r1m', 'r3m', 'r6m'].includes(rank)
+    ? rows.filter((r) => Number.isFinite(r[rank])).sort((a, b) => b[rank] - a[rank]) : null;
+  const cutoff = ranked?.[Math.ceil(ranked.length * 0.02) - 1]?.[rank];
+  const above = (value, threshold) => Number.isFinite(value) && value >= threshold;
+  const emaPass = (r) => emaRule === '21-50'
+    ? above(r.p, r.ema21) && Number.isFinite(r.ema21) && Number.isFinite(r.ema50) && r.p > r.ema50
+    : emaRule === 'leading' ? [r.ema9, r.ema21, r.ema50].every(Number.isFinite) && r.ema9 > r.ema21 && r.ema21 > r.ema50 : true;
   return rows
-    .filter((r) => (!cap || fx == null || (r.m || 0) * fx >= cap) && ((r.av ?? r.v) || 0) >= vol
-      && (!adrMin || (r.adr != null && r.adr >= adrMin)) && (!sector || r.sec === sector) && (r.p || 0) >= priceMin && def.filter(r))
+    .filter((r) => (!cap || fx == null || (r.m || 0) * fx >= cap) && (strictVolume ? (!vol || above(r.av10, vol)) : ((r.av ?? r.v) || 0) >= vol)
+      && (!adrMin || (r.adr != null && r.adr >= adrMin)) && (!sector || r.sec === sector) && (r.p || 0) >= priceMin && def.filter(r)
+      && (!turnoverMin || above(r[turnoverPeriod], turnoverMin * 1e6)) && emaPass(r)
+      && (!volatilityMin || above(r.volatility5, volatilityMin))
+      && (!openMoveMin || (Number.isFinite(r.fromOpen) && Math.abs(r.fromOpen) > openMoveMin))
+      && (!ranked || (Number.isFinite(cutoff) && r[rank] > 0 && above(r[rank], cutoff))))
     .sort((a, b) => {
       const x = val(a), y = val(b);
       if (x == null && y == null) return 0;
@@ -120,9 +151,9 @@ export class Screener {
     this.all = [];
     this.limit = ROWS; // rows drawn; "Show all" lifts it until the market or idea changes
     const saved = store.get('screener', {});
-    this.state = { market: 'us', idea: 'gainers', cap: 2e9, vol: 5e5, adrMin: 0, sector: '', priceMin: 0, ...saved };
+    this.state = { market: 'us', idea: 'gainers', cap: 2e9, vol: 5e5, adrMin: 0, sector: '', priceMin: 0, ...MOMENTUM_DEFAULTS, ...saved };
     if (!MARKETS.some(([k]) => k === this.state.market)) this.state.market = 'us';
-    this.sort = null; // column clicked by the user (else the idea's own order)
+    this.sort = this.state.sort || null; // column clicked by the user (else the idea's own order)
 
     this.el.querySelector('#sc-close').addEventListener('click', () => this.close());
     this.resolutionEl.addEventListener('change', () => this.setReplayResolution(this.resolutionEl.value));
@@ -269,21 +300,28 @@ export class Screener {
     const oldKey = this.replayKey(this.replayPoint);
 
     if (next && !this.replayPoint) {
-      this.replayRestore = { market: this.state.market, idea: this.state.idea };
-      if (this.state.market !== 'us') {
-        Object.assign(this.replayRestore, {
-          cap: this.state.cap, vol: this.state.vol, sector: this.state.sector, priceMin: this.state.priceMin,
-        });
-        Object.assign(this.state, { market: 'us', sector: '', priceMin: 0 }, marketDefaults('us'));
+      this.replayRestore = { state: { ...this.state }, sort: this.sort };
+      const saved = store.get('screenerReplayFilters', null);
+      if (saved) {
+        this.state = { ...this.state, ...MOMENTUM_DEFAULTS, ...saved, market: 'us' };
+        this.sort = saved.sort || null;
+      } else if (this.state.market !== 'us') {
+        Object.assign(this.state, MOMENTUM_DEFAULTS, { market: 'us', sector: '', priceMin: 0 }, marketDefaults('us'));
+        this.sort = null;
       }
     }
 
     this.replayPoint = next;
-    if (next && this.state.idea === 'earnings') this.state.idea = 'gainers';
+    if (next && ['earnings', 'premarket'].includes(this.state.idea)) {
+      this.state.idea = 'gainers';
+      Object.assign(this.state, MOMENTUM_DEFAULTS);
+      this.sort = null;
+    }
+    if (next && this.sort?.[0] === 'pre') this.sort = null;
     if (!next && this.replayRestore) {
-      Object.assign(this.state, this.replayRestore);
+      this.state = this.replayRestore.state;
+      this.sort = this.replayRestore.sort;
       this.replayRestore = null;
-      this.save();
     }
 
     const newKey = this.replayKey(next);
@@ -397,16 +435,28 @@ export class Screener {
     return request.promise;
   }
 
-  save() { store.set('screener', this.replayRestore ? { ...this.state, ...this.replayRestore } : this.state); }
+  save() {
+    const state = { ...this.state, sort: this.sort };
+    if (this.replayPoint) store.set('screenerReplayFilters', state);
+    else store.set('screener', state);
+  }
 
   onChange(e) {
     const k = e.target.dataset?.f;
     if (!k) return;
+    if (k === 'preset') {
+      const p = availablePresets(!!this.replayPoint).find((p) => p.id === e.target.value);
+      if (!p || this.state.market !== 'us') { this.render(); return; }
+      Object.assign(this.state, p.filters);
+      this.sort = p.sort;
+      this.limit = ROWS; this.selected = -1; this.save(); this.render();
+      return;
+    }
     if (k === 'market') {
       const m = e.target.value;
-      Object.assign(this.state, { market: m, sector: '', priceMin: 0 }, marketDefaults(m));
-      this.save();
+      Object.assign(this.state, MOMENTUM_DEFAULTS, { market: m, sector: '', priceMin: 0, idea: this.state.idea === 'premarket' ? 'gainers' : this.state.idea }, marketDefaults(m));
       this.sort = null;
+      this.save();
       this.limit = ROWS;
       this.selected = -1;
       this.data = null;
@@ -416,7 +466,7 @@ export class Screener {
       this.load();
       return;
     }
-    this.state[k] = k === 'sector' ? e.target.value : Number(e.target.value) || 0;
+    this.state[k] = ['sector', 'turnoverPeriod', 'emaRule', 'rank'].includes(k) ? e.target.value : Math.max(0, Number(e.target.value) || 0);
     this.save();
     this.selected = -1;
     this.render();
@@ -425,7 +475,7 @@ export class Screener {
   onClick(e) {
     const idea = e.target.closest('[data-idea]');
     if (idea) {
-      this.state.idea = idea.dataset.idea; this.sort = null; this.limit = ROWS; this.selected = -1;
+      this.state.idea = idea.dataset.idea; Object.assign(this.state, MOMENTUM_DEFAULTS); this.sort = null; this.limit = ROWS; this.selected = -1;
       this.save(); this.render(); return;
     }
     const sector = e.target.closest('[data-sector]');
@@ -438,7 +488,7 @@ export class Screener {
       const key = th.dataset.sort;
       const cur = this.sort || IDEAS.find((x) => x.id === this.state.idea).sort;
       this.sort = [key, cur[0] === key ? -cur[1] : key === 's' || key === 'sec' ? 1 : -1];
-      this.render();
+      this.save(); this.render();
       return;
     }
     const row = e.target.closest('[data-row]');
@@ -484,17 +534,23 @@ export class Screener {
     const d = this.data;
     if (!d || !this.isOpen) return;
     const st = this.state;
-    const ideas = d.replay ? IDEAS.filter((x) => x.id !== 'earnings') : IDEAS;
-    const all = applyScreen(d.rows, { ...st, fx: d.fx === undefined ? 1 : d.fx }, this.sort);
+    const us = st.market === 'us';
+    const ideas = IDEAS.filter((x) => !(d.replay && x.id === 'earnings') && !(x.id === 'premarket' && (!us || d.replay)));
+    const columns = COLUMNS.filter(([key]) => (us || !['dv', 'dv5', 'dv20', 'volatility5', 'fromOpen', 'pre'].includes(key)) && !(d.replay && key === 'pre'));
+    const all = applyScreen(d.rows, { ...st, fx: d.replay ? null : d.fx === undefined ? 1 : d.fx }, this.sort);
     const capCur = d.capCur || 'USD';
     this.all = all;
     this.shown = all.slice(0, this.limit);
     const sort = this.sort || IDEAS.find((x) => x.id === st.idea).sort;
+    const presets = availablePresets(d.replay);
+    const activePreset = presets.find((p) => Object.entries(p.filters).every(([k, v]) => (d.replay && k === 'cap') || st[k] === v)
+      && p.sort[0] === sort[0] && p.sort[1] === sort[1]);
     const sectors = [...new Set(d.rows.map((r) => r.sec).filter(Boolean))].sort();
     const active = this.getActiveSymbol?.();
     const i = d.insights;
     const breadth = i.up + i.down ? Math.round((i.up / (i.up + i.down)) * 100) : 50;
     const option = (list, cur) => list.map(([v, l]) => `<option value="${v}"${Number(cur) === v ? ' selected' : ''}>${l}</option>`).join('');
+    const selectOptions = (items, value, placeholder = false) => items.map(([v, label]) => `<option value="${v}"${v === value ? ' selected' : ''}${placeholder && v === '' ? ' disabled' : ''}>${esc(label)}</option>`).join('');
     const sectorChip = (s) => `<button class="sc-sector${st.sector === s.sec ? ' on' : ''}" data-sector="${esc(s.sec)}" title="${esc(t('sc.sectorTitle', { up: s.up, down: s.down }))}">
         ${esc(sectorName(s.sec))} <b class="${cls(s.change)}">${pct(s.change)}</b></button>`;
     const cell = (r, key) => {
@@ -504,7 +560,9 @@ export class Screener {
           return `<td class="sc-sym" title="${esc([code !== r.s && r.s, r.n, r.sec && sectorName(r.sec), r.ind].filter(Boolean).join(' · '))}"><b>${esc(code)}</b><span>${esc(r.n || '')}</span></td>`;
         }
         case 'p': return `<td>${r.p != null ? r.p.toLocaleString(locale, { maximumFractionDigits: r.p < 1 ? 4 : 2, minimumFractionDigits: 2 }) : '—'}</td>`;
-        case 'c': case 'd50': case 'd200': case 'h52': case 'r1m': return `<td class="${cls(r[key])}">${pct(r[key])}</td>`;
+        case 'c': case 'd50': case 'd200': case 'h52': case 'r1m': case 'r3m': case 'r6m': case 'fromOpen': case 'pre': return `<td class="${cls(r[key])}">${pct(r[key])}</td>`;
+        case 'dv': case 'dv5': case 'dv20': return `<td>${r[key] == null ? '—' : '$' + formatVolume(r[key])}</td>`;
+        case 'volatility5': return `<td>${r[key] == null ? '—' : fixed(r[key], 1) + '%'}</td>`;
         case 'adr': return `<td>${r.adr != null ? `${fixed(r.adr, 1)}%` : '—'}</td>`;
         case 'rv': return `<td class="${r.rv >= 2 ? 'hot' : ''}">${r.rv != null ? `${fixed(r.rv, 2)}×` : '—'}</td>`;
         case 'v': return `<td>${r.v != null ? formatVolume(r.v) : '—'}</td>`;
@@ -524,6 +582,8 @@ export class Screener {
       : instantText(d.updated, appZone(), locale, true);
     const progress = !d.replay && d.tech.done < d.tech.total
       ? [t('sc.calcTrends', { done: d.tech.done.toLocaleString(locale), total: d.tech.total.toLocaleString(locale) })] : [];
+    const rankKey = st.rank || (['r1m', 'r3m', 'r6m'].includes(sort[0]) ? sort[0] : '');
+    if (us && rankKey) progress.push(t('sc.momentum.rankCoverage', { known: d.rows.filter((r) => Number.isFinite(r[rankKey])).length.toLocaleString(locale), total: d.rows.length.toLocaleString(locale) }));
     const techNote = progress.length ? ` · ${progress.join(' · ')}` : '';
     const count = all.length > this.shown.length
       ? `${t('sc.matchesCapped', { n: all.length.toLocaleString(locale), max: this.shown.length })} <button class="sc-stat link" data-more>${t('sc.showAll')}</button>`
@@ -545,21 +605,29 @@ export class Screener {
       <div class="sc-sectors">${i.sectors.slice(0, 4).map(sectorChip).join('')}<span class="sc-dots">…</span>${i.sectors.slice(-3).map(sectorChip).join('')}</div>
       <div class="sc-ideas" role="tablist">${ideas.map((x) => `<button data-idea="${x.id}" class="${x.id === st.idea ? 'on' : ''}" title="${esc(x.hint)}">${esc(x.label)}</button>`).join('')}</div>
       <div class="sc-filters">
-        <select class="select" data-f="market" aria-label="${esc(t('hm.market'))}" title="${esc(t('hm.market'))}"${d.replay ? ' disabled' : ''}>${MARKETS.map(([k, name]) => `<option value="${k}"${k === st.market ? ' selected' : ''}>${esc(name)}</option>`).join('')}</select>
-        <select class="select" data-f="cap" aria-label="${esc(t('sc.capLabel'))}"${d.replay ? ' disabled' : ''}>${option(CAPS, st.cap)}</select>
-        <select class="select" data-f="vol" aria-label="${esc(t('sc.volLabel'))}">${option(VOLS, st.vol)}</select>
+        ${us ? `<select class="select" data-f="preset" aria-label="${esc(t('sc.momentum.presets'))}" title="${esc(t('sc.momentum.presetHint'))}">${selectOptions([['', t('sc.momentum.custom')], ...presets.map((p) => [p.id, p.label])], activePreset?.id || '', true)}</select>` : ''}
+        <select class="select" data-f="market" aria-label="${esc(t('hm.market'))}" title="${esc(d.replay ? t('sc.momentum.replayUS') : t('hm.market'))}"${d.replay ? ' disabled' : ''}>${MARKETS.map(([k, name]) => `<option value="${k}"${k === st.market ? ' selected' : ''}>${esc(name)}</option>`).join('')}</select>
+        ${d.replay ? `<span class="muted" title="${esc(t('sc.momentum.capHint'))}">${esc(t('sc.momentum.capNA'))}</span>` : `<select class="select" data-f="cap" aria-label="${esc(t('sc.capLabel'))}">${option(CAPS, st.cap)}</select>`}
+        <select class="select" data-f="vol" aria-label="${esc(t('sc.volLabel'))}" title="${esc(st.strictVolume ? t('sc.momentum.strictVol') : t('sc.volLabel'))}">${option(VOLS, st.vol)}</select>${st.strictVolume ? '<span class="muted" title="' + esc(t('sc.momentum.strictVol')) + '">10D</span>' : ''}
         <label class="sc-price">ADR ≥ <input type="number" min="0" step="0.5" data-f="adrMin" value="${st.adrMin || ''}" placeholder="0"></label>
         <select class="select" data-f="sector" aria-label="${esc(t('sc.sectorLabel'))}"><option value="">${t('sc.allSectors')}</option>${sectors.map((s) => `<option value="${esc(s)}"${s === st.sector ? ' selected' : ''}>${esc(sectorName(s))}</option>`).join('')}</select>
         <label class="sc-price">${t('sc.priceMin')} <input type="number" min="0" step="1" data-f="priceMin" value="${Number(st.priceMin) || ''}" placeholder="0"></label>
+        ${us ? `
+        <select class="select" data-f="turnoverPeriod" aria-label="${esc(t('sc.momentum.dvPeriod'))}" title="${esc(t('sc.momentum.dvHint'))}">${selectOptions([['dv','DV 1D'],['dv5','DV 5D'],['dv20','Avg DV 20D']], st.turnoverPeriod)}</select>
+        <label class="sc-price" title="${esc(t('sc.momentum.dvHint'))}">≥ $<input type="number" min="0" step="5" data-f="turnoverMin" value="${Number(st.turnoverMin) || ''}" placeholder="0"> M</label>
+        <select class="select" data-f="emaRule" aria-label="EMA" title="${esc(t('sc.momentum.emaHint'))}">${selectOptions([['','EMA: Any'],['21-50','Price ≥ EMA21 / > EMA50'],['leading','EMA 9 > 21 > 50']], st.emaRule)}</select>
+        <label class="sc-price" title="${esc(t('sc.momentum.volHint'))}">Vol 5D ≥ <input type="number" min="0" step="0.5" data-f="volatilityMin" value="${Number(st.volatilityMin) || ''}" placeholder="0">%</label>
+        <label class="sc-price" title="${esc(t('sc.momentum.openHint'))}">|Open Δ| > <input type="number" min="0" step="0.5" data-f="openMoveMin" value="${Number(st.openMoveMin) || ''}" placeholder="0">%</label>
+        <select class="select" data-f="rank" aria-label="${esc(t('sc.momentum.rankHint'))}" title="${esc(t('sc.momentum.rankHint'))}">${selectOptions([['','Rank: Any'],['r1m','Top 2% · 1M'],['r3m','Top 2% · 3M'],['r6m','Top 2% · 6M']], st.rank)}</select>` : ''}
         <span class="muted sc-count">${count}</span>
         ${all.length ? `<button class="sc-stat link" data-copy title="${esc(t('sc.copyTitle', { n: all.length.toLocaleString(locale) }))}">${t('sc.copy')}</button>` : ''}
         <span class="spacer"></span>
-        <span class="muted sc-updated">${d.replay ? updated : `${d.limited ? `${t('sc.limited')} · ` : ''}${t('sc.updated', { time: updated })}${techNote}`}</span>
+        <span class="muted sc-updated">${d.replay ? updated + techNote : `${d.limited ? `${t('sc.limited')} · ` : ''}${t('sc.updated', { time: updated })}${techNote}`}</span>
       </div>
       <div class="sc-table-wrap" tabindex="0" aria-label="${esc(t('sc.tableLabel'))}">
         ${this.shown.length ? `<table class="sc-table">
-          <thead><tr>${COLUMNS.map(([k, label]) => `<th data-sort="${k}" class="${sort[0] === k ? `sorted ${sort[1] > 0 ? 'asc' : 'desc'}` : ''}">${label}</th>`).join('')}</tr></thead>
-          <tbody>${this.shown.map((r, n) => `<tr data-row="${n}" class="${r.s === active ? 'current ' : ''}${n === this.selected ? 'active' : ''}">${COLUMNS.map(([k]) => cell(r, k)).join('')}</tr>`).join('')}</tbody>
+          <thead><tr>${columns.map(([k, label]) => `<th data-sort="${k}" class="${sort[0] === k ? `sorted ${sort[1] > 0 ? 'asc' : 'desc'}` : ''}">${label}</th>`).join('')}</tr></thead>
+          <tbody>${this.shown.map((r, n) => `<tr data-row="${n}" class="${r.s === active ? 'current ' : ''}${n === this.selected ? 'active' : ''}">${columns.map(([k]) => cell(r, k)).join('')}</tr>`).join('')}</tbody>
         </table>` : `<div class="st-empty"><b>${t('sc.noMatch')}</b><span>${t('sc.noMatchHint')}</span></div>`}
       </div>`;
     const wrap = this.body.querySelector('.sc-table-wrap');

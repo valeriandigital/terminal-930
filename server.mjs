@@ -14,7 +14,7 @@ import { gzipSync } from 'node:zlib';
 import { fetchUsList } from './lib/market-lists.mjs';
 import { siteFetch } from './lib/chromium-fetch.mjs';
 import { cleanSpikes, fixFxDailyCloses, fixFxIntradayBars, isStaleHistory, spliceFreshTail } from './lib/clean-bars.mjs';
-import { technicals, buildRow, insights } from './lib/screener.mjs';
+import { technicals, buildRow, insights, dailyActivity, dollarVolume, liveMomentum } from './lib/screener.mjs';
 import { buildReplayScreener } from './lib/screener-replay.mjs';
 import { ReplayScreenerData, replayPoint } from './lib/screener-replay-data.mjs';
 import { AdrStore, adr, adrFromRatios } from './lib/adr.mjs';
@@ -1047,7 +1047,12 @@ function refreshTechnicals(market, symbols) {
         if (!r.ok) continue;
         for (const x of (await r.json()).spark?.result || []) {
           const closes = x.response?.[0]?.indicators?.quote?.[0]?.close || [];
-          techCache.set(x.symbol, { t: Date.now(), tech: technicals(closes) });
+          const response = x.response?.[0];
+          const times = response?.timestamp || [];
+          const valid = closes.map((close, i) => ({ close, time: times[i] })).filter((b) => Number.isFinite(b.close));
+          const last = valid.at(-1);
+          const date = Number.isFinite(last?.time) ? dayInZone(last.time, response?.meta?.exchangeTimezoneName || 'America/New_York') : null;
+          techCache.set(x.symbol, { t: Date.now(), tech: technicals(closes), closes: valid.map((b) => b.close), date });
         }
         return;
       } catch { /* try the other host */ }
@@ -1098,7 +1103,7 @@ async function fetchAdrRatios(symbol, { from = null, to = null } = {}) {
     const high = quote.high?.[i], low = quote.low?.[i];
     if (!Number.isFinite(high) || !Number.isFinite(low) || low <= 0) continue;
     const local = times[i] + offsetAt(zone, times[i], off);
-    rows.push({ date: new Date(local * 1000).toISOString().slice(0, 10), ratio: high / low });
+    rows.push({ date: new Date(local * 1000).toISOString().slice(0, 10), ratio: high / low, dv: dollarVolume(quote.close?.[i], quote.volume?.[i]) });
   }
   return rows;
 }
@@ -1109,7 +1114,7 @@ function quoteAdrPoint(q) {
   const off = Number.isFinite(q.gmtOffSetMilliseconds) ? q.gmtOffSetMilliseconds / 1000 : null;
   const date = off == null ? dayInZone(t, q.exchangeTimezoneName)
     : new Date((t + off) * 1000).toISOString().slice(0, 10);
-  return { date, ratio: high / low };
+  return { date, ratio: high / low, dv: dollarVolume(q.regularMarketPrice, q.regularMarketVolume) };
 }
 
 function refreshAdr(symbols) {
@@ -1322,7 +1327,16 @@ async function screener(market = 'us') {
   const rows = top.map((b) => {
     const quote = quotes.map.get(b.s);
     const row = buildRow(b, quote, techCache.get(b.s)?.tech, now);
-    row.adr = market === 'us' ? adrFromRatios(adrStore.peek(b.s), quoteAdrPoint(quote)) : null;
+    if (market === 'us') {
+      const current = quoteAdrPoint(quote);
+      const series = adrStore.peek(b.s);
+      row.adr = adrFromRatios(series, current);
+      // Replace the same session instead of double-counting it. Only use data available
+      // at the quote's regular-session date; premarket quotes retain the last regular day.
+      if (current) Object.assign(row, dailyActivity([...series.filter((b) => b.date < current.date), current]));
+      const cached = techCache.get(b.s);
+      Object.assign(row, liveMomentum(cached, current?.date, quote?.regularMarketPrice, quote?.regularMarketPreviousClose));
+    } else row.adr = null;
     if (market !== 'us' && b.n) row.n = b.n; // the list's full names (Yahoo's short ones abroad are often cut or in capitals)
     return row;
   });
