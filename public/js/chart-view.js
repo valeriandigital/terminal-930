@@ -2125,18 +2125,24 @@ export class ChartView {
     return this.lastTimeframeView = { at, end, width, right, latest: !this.timeframeWindow && i === this.bars.length - 1 };
   }
 
+  /** Index of the rightmost candle belonging to this view, excluding the hidden Replay future. */
+  timeframeIndex(bars, view, clock = null) {
+    if (view.latest && clock == null) return bars.length - 1;
+    let lo = 0, hi = bars.length - 1;
+    while (lo <= hi) {
+      const mid = (lo + hi) >> 1;
+      const bar = bars[mid];
+      if ((view.latest || this.barUtc(bar) < view.end) &&
+          (clock == null || this.replayBarEnd(bar) <= clock + 1)) lo = mid + 1;
+      else hi = mid - 1;
+    }
+    return hi;
+  }
+
   /** Positions the new timeframe on the same real-time right edge. */
   positionTimeframeView(view) {
     if (!view || !this.bars.length) return false;
-    let lo = 0, hi = this.bars.length - 1;
-    if (!view.latest) {
-      while (lo <= hi) {
-        const mid = (lo + hi) >> 1;
-        if (this.barUtc(this.bars[mid]) < view.end) lo = mid + 1;
-        else hi = mid - 1;
-      }
-    }
-    const i = Math.max(0, hi);
+    const i = Math.max(0, this.timeframeIndex(this.bars, view));
     const to = i + view.right;
     this.chart.timeScale().setVisibleLogicalRange({ from: to - view.width, to });
     this.lastTimeframeView = { ...view, at: this.barUtc(this.bars[i]) };
@@ -2144,27 +2150,33 @@ export class ChartView {
     return true;
   }
 
-  /** Resolve the target history before replacing the visible series, including API-only feeds. */
+  /** Resolve the target and enough actual candles to fill the viewport before replacing the series. */
   async loadTimeframeBars(f, bars, view, tf, gen) {
+    if (!bars.length) return bars;
     const target = view.end - 1;
-    if (view.latest || !bars.length || this.barUtc(bars[0]) <= target) return bars;
-    const span = Math.max(7 * DAY, Math.max(300, Math.ceil(view.width)) * tf.sec);
-    const from = chartSeconds(this.meta, target - span, 'UTC', false);
-    // Replay must keep its contiguous window through the simulation clock and beyond.
-    // Extend it backwards rather than replacing it with a detached historical window.
-    if (!this.replay && f.loadWindow) {
-      const w = await f.loadWindow(from, Math.max(300, Math.ceil(span / tf.sec))).catch(() => null);
-      if (gen !== this.loadGen) return bars;
-      if (w?.bars.length && this.barUtc(w.bars[0]) <= target) {
-        this.timeframeWindow = true;
-        return w.bars;
+    const clock = this.replay?.clock ?? null;
+    const needed = Math.max(1, Math.ceil(view.width - view.right) + 1);
+    const enough = () => this.timeframeIndex(bars, view, clock) + 1 >= needed;
+    if (enough()) return bars;
+    // A calendar span of 300 intervals may contain far fewer trading candles around a closed session.
+    // Pull real older candles before the first paint, not as a second visible resize.
+    let from = null;
+    if (!view.latest && this.barUtc(bars[0]) > target) {
+      const span = Math.max(7 * DAY, Math.max(300, Math.ceil(view.width)) * tf.sec);
+      from = chartSeconds(this.meta, target - span, 'UTC', false);
+      // Replay must retain its contiguous window through the simulation clock and beyond.
+      if (clock == null && f.loadWindow) {
+        const w = await f.loadWindow(from, Math.max(300, Math.ceil(span / tf.sec))).catch(() => null);
+        if (gen !== this.loadGen) return bars;
+        if (w?.bars.length && this.barUtc(w.bars[0]) <= target) {
+          this.timeframeWindow = true;
+          bars = w.bars;
+        } else if (!this.isCrypto || f.pendingAsk || tf.sec < 3600 && f.history) return bars;
       }
-      // A missed random-access window should not download every month between now and the target.
-      if (!this.isCrypto || f.pendingAsk || tf.sec < 3600 && f.history) return bars;
     }
-    for (let k = 0; k < 15 && f.canLoadMore && this.barUtc(bars[0]) > target; k++) {
+    for (let k = 0; k < 15 && f.canLoadMore && !f.pendingAsk && !enough(); k++) {
       const first = bars[0].time;
-      const older = (await f.loadOlder(first, { from }).catch(() => [])).filter((b) => b.time < first);
+      const older = (await f.loadOlder(first, { from: !view.latest && this.barUtc(bars[0]) > target ? from : null }).catch(() => [])).filter((b) => b.time < first);
       if (gen !== this.loadGen || !older.length) break;
       bars = older.concat(bars);
     }
