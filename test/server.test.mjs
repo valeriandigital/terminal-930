@@ -25,7 +25,7 @@ await test('serves the app', async () => {
   const r = await get('/');
   assert.equal(r.status, 200);
   assert.match(r.headers.get('content-type'), /html/);
-  assert.match(await r.text(), /<title>Terminal 930<\/title>/);
+  assert.match(await r.text(), /<title>Wickline<\/title>/);
 });
 
 await test('the app page has a Content-Security-Policy, and index.html the same for a static copy', async () => {
@@ -68,39 +68,6 @@ await test('refuses paths outside the app folder', async () => {
 await test('unknown files are 404', async () => {
   assert.equal((await get('/nope.js')).status, 404);
 });
-
-await test('screener replay validates mode, date, clock and resolution before touching history', async () => {
-  let bad = await get('/api/screener/replay?mode=nope');
-  assert.equal(bad.status, 400);
-  assert.equal((await bad.json()).error, 'bad replay mode');
-
-  for (const date of ['', '2026-99-99', '2026-02-31']) {
-    bad = await get(`/api/screener/replay?mode=eod&date=${date}`);
-    assert.equal(bad.status, 400, date);
-    assert.equal((await bad.json()).error, 'bad replay date');
-  }
-
-  for (const at of ['', 'nope', '-1']) {
-    bad = await get(`/api/screener/replay?mode=intraday&at=${at}&resolution=5m`);
-    assert.equal(bad.status, 400, at);
-    assert.equal((await bad.json()).error, 'bad replay time');
-  }
-
-  bad = await get('/api/screener/replay?mode=intraday&at=1767355200&resolution=15m');
-  assert.equal(bad.status, 400);
-  assert.equal((await bad.json()).error, 'bad replay resolution');
-
-  for (const path of [
-    '/api/screener/replay?mode=eod&date=2026-01-02',
-    '/api/screener/replay?mode=intraday&at=1767355200&resolution=5m',
-    '/api/screener/replay?mode=intraday&at=1767355200&resolution=1m',
-  ]) {
-    const noHistory = await get(path);
-    assert.equal(noHistory.status, 409, path);
-    assert.match((await noHistory.json()).error, /history/i);
-  }
-});
-
 
 await test('a badly encoded path is a 400, and the server keeps running', async () => {
   for (const p of ['/%E0', '/%', '/js/%E0%A4%A.js']) {

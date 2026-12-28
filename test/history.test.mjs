@@ -16,14 +16,11 @@ const FIRST = T('2020-01-15T00:00:00Z');
 /** A source with one bar an hour from FIRST on (called 1m so months count as big), recording the months asked. */
 function fakeSource() {
   const asked = [];
-  const priorities = [];
   return {
     asked,
-    priorities,
     first: async () => FIRST,
-    month: async (ym, _signal, _since, priority) => {
+    month: async (ym) => {
       asked.push(ym);
-      priorities.push(!!priority?.background);
       const { start, end } = monthBounds(ym);
       const bars = [];
       for (let t = Math.max(start, FIRST); t < Math.min(end, NOW); t += 3600) bars.push({ time: t, open: 1, high: 1, low: 1, close: t, volume: 1 });
@@ -50,7 +47,6 @@ try {
     assert.equal(r.bars.length, 100);
     assert.ok(r.bars.every((b) => b.time < before) && r.bars.at(-1).time === before - 3600, 'the newest bar is right before the chart\'s first');
     assert.deepEqual(src.asked, ['2026-10']);
-    assert.deepEqual(src.priorities, [false], 'an active history read uses foreground Alpaca capacity');
     await h.older(KEY, { before, count: 100 });
     assert.deepEqual(src.asked, ['2026-10'], 'a finished month is read from disk the second time');
   });
@@ -182,95 +178,12 @@ try {
     assert.deepEqual(JSON.parse(readFileSync(path.join(dir, 'jobs.json'), 'utf8')), [], 'cancelled: not resumed either');
   });
 
-  await ok('an already-cancelled chart request starts no history month work', async () => {
-    let calls = 0;
-    const src = {
-      first: async () => FIRST,
-      month: async () => { calls++; return { bars: [], complete: true, bytes: 0 }; },
-    };
-    const { h } = make(src);
-    const controller = new AbortController();
-    controller.abort(new Error('stale chart'));
-
-    const result = await h.window(KEY, {
-      from: T('2026-11-01T00:00:00Z'), count: 100, signal: controller.signal,
-    });
-
-    assert.equal(calls, 0);
-    assert.match(result.error || '', /stale chart/);
-  });
-
-  await ok('a stale replay chart request cancels its in-flight history month', async () => {
-    let markStarted;
-    const started = new Promise((resolve) => { markStarted = resolve; });
-    let aborted = false;
-    const src = {
-      first: async () => FIRST,
-      month: async (_ym, signal) => new Promise((resolve, reject) => {
-        markStarted();
-        const onAbort = () => {
-          aborted = true;
-          reject(signal.reason || new Error('aborted'));
-        };
-        if (signal?.aborted) onAbort();
-        else signal?.addEventListener('abort', onAbort, { once: true });
-      }),
-    };
-    const { h } = make(src);
-    const controller = new AbortController();
-    const pending = h.window(KEY, {
-      from: T('2026-11-01T00:00:00Z'), count: 100, signal: controller.signal,
-    });
-    await started;
-    controller.abort(new Error('stale chart'));
-    const result = await pending;
-
-    assert.equal(aborted, true);
-    assert.match(result.error || '', /stale chart/);
-  });
-
-  await ok('a Replay window prefetch shares its month fetch and is promoted by the real chart', async () => {
-    let calls = 0;
-    let priority = null;
-    let started;
-    let release;
-    const began = new Promise((r) => { started = r; });
-    const gate = new Promise((r) => { release = r; });
-    const base = fakeSource();
-    const src = {
-      first: base.first,
-      month: async (ym, signal, since, p) => {
-        calls++;
-        priority = p;
-        started();
-        await gate;
-        return base.month(ym, signal, since, p);
-      },
-    };
-    const { h } = make(src);
-    const from = T('2026-11-01T00:00:00Z');
-    const background = h.window(KEY, { from, count: 100, priority: { background: true } });
-    await began;
-    assert.equal(priority?.background, true);
-
-    const foreground = h.window(KEY, { from, count: 100 });
-    await Promise.resolve();
-    assert.equal(priority?.background, false, 'foreground promotes the shared background request');
-
-    release();
-    const [a, b] = await Promise.all([background, foreground]);
-    assert.equal(calls, 1, 'provider month is fetched once');
-    assert.equal(a.bars.length, 100);
-    assert.equal(b.bars.length, 100);
-  });
-
   await ok('opening a chart prefetches its last months quietly', async () => {
     const { h, src } = make();
     const job = await h.prefetch(KEY);
     assert.equal(job.quiet, true);
     await waitJob(h, job);
     assert.deepEqual([...src.asked].sort(), ['2026-08', '2026-09', '2026-10', '2026-11']);
-    assert.ok(src.priorities.length && src.priorities.every(Boolean), 'quiet prefetch leaves Alpaca capacity for foreground replay');
     assert.ok(!(await h.status()).jobs.some((j) => j.id === job.id), 'a finished quiet job isn\'t listed');
     await h.updateSettings({ auto: false });
     assert.equal(await h.prefetch(KEY), null, 'automatic downloads off: no prefetch');

@@ -255,10 +255,6 @@ for (const p of files) {
     const member = /^([A-Za-z_$][\w$]*)\[/.exec(arg);
     const obj = member && new RegExp(`\\b(?:const|let|var)\\s+${member[1]}\\s*=\\s*\\{([^}]*)\\}`).exec(src);
     if (obj) { for (const v of obj[1].matchAll(/:\s*(['"])([^'"]+)\1/g)) note(full(v[2]), f); continue; }
-    if (f === 'public/js/chart-view.js' && arg === 'storageKey') {
-      for (const id of ['REPLAY_POSITION_KEY', 'QUICK_TRADE_POSITION_KEY']) note(full(consts.get(id)), f);
-      continue;
-    }
     if (!DYNAMIC_OK[f]) problems.push(`${f}: ${m[0]}… names a key that the scan can't read`);
   }
   if (/\blocalStorage\.(?:setItem|removeItem|clear)\b/.test(src) && !WRITERS_OK.includes(f)) {

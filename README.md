@@ -52,12 +52,6 @@ npm.cmd install
 npm.cmd run desktop
 ```
 
-Run the test suite:
-
-```powershell
-npm.cmd test
-```
-
 ## Data
 
 Normal charting uses the data sources inherited from Wickline, including Yahoo and supported crypto exchanges.

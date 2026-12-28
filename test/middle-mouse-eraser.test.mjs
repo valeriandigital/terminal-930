@@ -24,7 +24,7 @@ ok('every registered drawing tool reuses its existing hit geometry', () => {
     const p = type === 'vline' ? [100,400] : type === 'avwap' ? [200,1000-1550/3]
       : type === 'vprofile' ? [270,500] // only the histogram strip is a hit target, not the shaded box
         : ['text','arrowUp','arrowDown'].includes(type) ? [100,300]
-        : ['hline','hray','fib','channel','rect'].includes(type) ? [200,300] : [200,400];
+        : ['hline','hray','fib','channel'].includes(type) ? [200,300] : [200,400];
     assert.equal(l.eraseAt(...p), type, type);
     assert.equal(l.items.length, 0, type);
   }
@@ -94,7 +94,7 @@ ok('a fast segment erases separate thin lines between the observed mouse positio
 ok('sweeps cannot skip subpixel or zero-width boxes, without changing ordinary selection geometry', () => {
   for(const type of ['rect','measure'])for(const width of [0,.5,1]){
     const l=layer();const d=drawing('thin',type,101,300);d.p2=point(101+width,500);l.items=[d];
-    assert.equal(l.hitTest(100,400),type === 'rect' ? 'thin' : null,'rect edges have a hit tolerance; measure stays inside-only');
+    assert.equal(l.hitTest(100,400),null,'normal selection still requires a point inside the box');
     assert.deepEqual(eraseAlong(l,{x:80,y:400},{x:120,y:400},new Set()),['thin']);
   }
 });

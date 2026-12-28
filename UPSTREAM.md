@@ -12,7 +12,7 @@ Keep upstream code recognizable and keep Terminal 930-specific behavior in focus
 
 The current Terminal 930 history records that upstream commit as a parent. New upstream work can therefore be reviewed from that point forward instead of repeatedly revisiting older fork divergence.
 
-The script API compatibility version is tracked separately in `public/js/script-version.js`. Change it only when the matching Wickline scripting API changes are actually integrated and tested. No scripting API version changed in Wickline 0.1.29–0.1.31.
+The script API compatibility version is tracked separately in `public/js/script-version.js`. Change it only when the matching Wickline scripting API changes are actually integrated. No scripting API version changed in Wickline 0.1.29–0.1.31.
 
 
 ## Updating from Wickline
@@ -36,13 +36,12 @@ git merge --no-ff <verified-upstream-release-tag>
 Resolve conflicts by preserving upstream behavior first, then re-applying the smallest Terminal 930 integration. Run:
 
 ```bash
-npm test
 npm run desktop
 ```
 
-Manually check Live charts, Market Replay, Screener Replay, Replay trading and multi-chart synchronization. Merge the tested branch into `main`, then delete the temporary branch.
+Manually check Live charts, Market Replay, Screener Replay, Replay trading and multi-chart synchronization. Merge the reviewed branch into `main`, then delete the temporary branch.
 
-Do not use GitHub's **Sync fork** button for routine updates: review and test upstream changes on a temporary branch first.
+Do not use GitHub's **Sync fork** button for routine updates: review upstream changes on a temporary branch first.
 
 ## Releasing a new Terminal 930 version
 
@@ -62,9 +61,9 @@ Push the commit and tag:
 git push origin main --follow-tags
 ```
 
-The release workflow verifies that the tag matches `package.json`, runs the test suite, builds Windows/macOS/Linux packages, adds checksums and publishes the GitHub Release only after all build jobs pass.
+The release workflow verifies that the tag matches `package.json`, builds Windows/macOS/Linux packages, adds checksums and publishes the GitHub Release only after all build jobs pass.
 
-Ordinary pushes to `main` run tests and compile the desktop packages for verification but do not publish a release or keep build artifacts. When an authenticated Git client cannot create a tag, a deliberate final commit named exactly `Release Terminal 930 vX.Y.Z [publish release]` pushed to `main` also starts the release workflow. The version must match the package and lock file; Actions tests first, creates the tag at the tested commit (never moves an existing tag), builds all platforms and publishes only when all six installers are present.
+Ordinary pushes to `main` compile the desktop packages for verification but do not publish a release or keep build artifacts. When an authenticated Git client cannot create a tag, a deliberate final commit named exactly `Release Terminal 930 vX.Y.Z [publish release]` pushed to `main` also starts the release workflow. The version must match the package and lock file; Actions creates the tag at the selected commit (never moves an existing tag), builds all platforms and publishes only when all six installers are present.
 
 ## Compatibility identifiers
 

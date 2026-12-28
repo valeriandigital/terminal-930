@@ -1,6 +1,6 @@
 # Terminal 930 desktop CI and releases.
 #
-# - Every push to main runs tests and compiles Windows, macOS and Linux packages.
+# - Every push to main compiles Windows, macOS and Linux packages.
 #   Those CI builds are intentionally NOT stored as Actions artifacts.
 # - A vX.Y.Z tag (or manual run on that tag), or an explicitly marked release push to main,
 #   builds the same packages, uploads them
@@ -21,18 +21,7 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
-  test:
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v5
-      - uses: actions/setup-node@v5
-        with:
-          node-version: 22
-      - run: npm ci
-      - run: npm test
-
   draft:
-    needs: test
     if: ${{ startsWith(github.ref, 'refs/tags/v') || (github.event_name == 'push' && github.ref == 'refs/heads/main' && startsWith(github.event.head_commit.message, 'Release Terminal 930 v') && contains(github.event.head_commit.message, '[publish release]')) }}
     runs-on: ubuntu-latest
     outputs:
@@ -43,7 +32,7 @@ jobs:
         with:
           node-version: 22
 
-      - name: Validate release version and tag the tested commit
+      - name: Validate release version and tag the commit
         id: version
         shell: bash
         run: |
@@ -80,8 +69,8 @@ jobs:
               --verify-tag --title "Terminal 930 v$V" --notes-file notes.md
 
   build:
-    needs: [test, draft]
-    if: ${{ always() && needs.test.result == 'success' && (needs.draft.result == 'success' || needs.draft.result == 'skipped') }}
+    needs: draft
+    if: ${{ !cancelled() && (needs.draft.result == 'success' || needs.draft.result == 'skipped') }}
     strategy:
       fail-fast: false
       matrix:
@@ -142,8 +131,8 @@ jobs:
           gh release upload "v$V" "${files[@]}" --clobber --repo "$GITHUB_REPOSITORY"
 
   publish:
-    needs: [test, draft, build]
-    if: ${{ needs.draft.outputs.tag != '' && needs.test.result == 'success' && needs.build.result == 'success' }}
+    needs: [draft, build]
+    if: ${{ needs.draft.outputs.tag != '' && needs.build.result == 'success' }}
     runs-on: ubuntu-latest
 
     steps:

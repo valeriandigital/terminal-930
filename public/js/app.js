@@ -254,11 +254,8 @@ const replayPointOf = (v) => {
 
 const replayLeader = () => views.find((v) => v.replay && !v.replay.linked) || null;
 const replayControlView = () => activeView?.replay?.linked ? (replayLeader() || activeView) : activeView;
-const replayFollowPoint = (v) => {
-  const clock = v.replaySnapshotClock();
-  const date = clock !== v.replay.clock ? v.replayDateOf(v.lastBar) : v.replay.date;
-  return { clock, date };
-};
+// Linked charts use the simulation clock, not the leader's currently selected timeframe.
+const replayFollowPoint = (v) => ({ clock: v.replay.clock, date: v.replay.date });
 
 function syncReplayFollowers(src, reposition = false) {
   if (!ws.sync?.replay || !src?.replay || src.replay.linked) return;

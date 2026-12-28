@@ -8,7 +8,7 @@ const ok = (name, fn) => { fn(); n++; console.log(`  ok ${name}`); };
 
 ok('the installed Windows app and the Linux AppImage update themselves', () => {
   assert.equal(canSelfUpdate({}, 'win32', true), true);
-  assert.equal(canSelfUpdate({ APPIMAGE: '/home/me/Terminal-930-Linux-0.1.12.AppImage' }, 'linux', true), true);
+  assert.equal(canSelfUpdate({ APPIMAGE: '/home/me/Wickline-Linux-0.1.12.AppImage' }, 'linux', true), true);
 });
 
 ok('the portable .exe, the .deb and the Mac app show the notice with its link instead', () => {
